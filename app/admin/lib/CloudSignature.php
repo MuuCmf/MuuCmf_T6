@@ -89,6 +89,34 @@ class CloudSignature
     }
 
     /**
+     * 某接口的完整身份参数（签名优先，未激活回落 auth_code）
+     *
+     * 资源包归属校验要求云端能识别调用方属于哪个域名与哪个应用：
+     * - 已激活：带 6 段签名参数；
+     * - 未激活：带 frame + app_name + auth_code，云端按旧版授权码解码域名。
+     *
+     * frame 必须显式携带：云端 credential 默认 t6，t8 站点不传会因 canonical 少一段而验签失败。
+     *
+     * @param string $scope   接口标识
+     * @param string $appName 应用唯一标识（模块名，如 micro）
+     * @param array  $extra   额外查询参数（如 channel）
+     * @return array 可直接用于 http_build_query 或表单提交
+     */
+    public static function params(string $scope, string $appName, array $extra = []): array
+    {
+        $payload = self::payload($scope, $appName);
+        if (empty($payload)) {
+            $payload = [
+                'frame'     => self::frame(),
+                'app_name'  => trim($appName),
+                'auth_code' => \app\admin\lib\Cloud::authCode(),
+            ];
+        }
+
+        return array_merge($extra, $payload);
+    }
+
+    /**
      * 读取激活态
      *
      * @return array{secret:string,domain:string,key_id:string,issued_at:int}|array
