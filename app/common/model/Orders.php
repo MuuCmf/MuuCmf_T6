@@ -36,7 +36,10 @@ class Orders extends Base
      */
     public function yesSale($shopid, $app, $uid, $id, $type)
     {
-        $where = 'shopid = :shopid AND app = :app AND order_info_id = :id AND order_info_type = :type AND paid = 1 AND uid = :uid AND (end_time > :time OR end_time = 0)';
+        // 已取消(0)/已删除(-1) 的订单不再视为「已购买」：后台取消、关闭或用户取消后
+        // 必须同步失效学习/观看权益，避免「已付款 + 已取消 + 仍可学习」的状态不一致。
+        // status 1-5 为订单有效态（待付款/待发货/待收货/待评价/已完成）。
+        $where = 'shopid = :shopid AND app = :app AND order_info_id = :id AND order_info_type = :type AND paid = 1 AND uid = :uid AND status IN (1,2,3,4,5) AND (end_time > :time OR end_time = 0)';
 
         //判断内容是否购买
         $res = $this->whereRaw(
