@@ -234,7 +234,10 @@ class Orders extends Base
         $data['products']['cover_300'] = get_thumb_image($data['products']['cover'], 300, 300);
         $data['products']['cover_400'] = get_thumb_image($data['products']['cover'], 400, 400);
         $data['products']['cover_800'] = get_thumb_image($data['products']['cover'], 800, 800);
-        $data['products']['price'] = sprintf("%.2f", $data['products']['price'] / 100); //商品单价
+        // 商品单价：非积分订单按「分→元」换算；积分订单（score）的单价单位是积分，保持原值（D-10 同款）
+        if (($data['pay_channel'] ?? '') != 'score') {
+            $data['products']['price'] = sprintf("%.2f", floatval($data['products']['price'] ?? 0) / 100);
+        }
         if ($data['products']['type'] == 'vipcard') $data['products']['type_str'] = 'VIP卡';
 
         //是否已评价,已评价获取评价内容，未评价值为0
