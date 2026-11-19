@@ -58,7 +58,12 @@ class Orders extends Api
                     $order_data = $appOrdersService->create($this->params);
                 } else {
                     // 验证app参数的安全性，防止目录遍历和任意类加载
-                    $app = preg_replace('/[^a-zA-Z0-9_]/', '', $this->params['app']);
+                    $app_raw = (string)($this->params['app'] ?? '');
+                    $app = preg_replace('/[^a-zA-Z0-9_]/', '', $app_raw);
+                    // 清洗后必须与原始值一致：避免「live!」「../live」等被静默纠正成合法应用后跨应用下单
+                    if ($app === '' || $app !== $app_raw) {
+                        throw new Exception('应用标识不合法');
+                    }
                     $order_namespace = "app\\{$app}\\service\\Orders";
 
                     // 确保类存在且可实例化
@@ -86,11 +91,19 @@ class Orders extends Api
                     ? $order->toArray()
                     : (array)$order;
                 $order = $this->OrdersLogic->formatData($order);
-                //免费商品或需退费商品后续业务逻辑处理
-                if ($order['paid'] == 1) {
+                // 免费商品 / 全额券抵扣等「下单即已支付」的订单，直接执行支付后业务（约定 step 方法）。
+                // 注意：formatData 已把 paid_fee / price / products.price 转成「元」字符串，而 step 内部
+                // 按「分」计算（分销分佣、金额判断），直接传入会「元当分」少算 100 倍，故先还原为原始分单位（D-09）。
+                if (intval($order['paid'] ?? 0) === 1) {
                     if (method_exists($appOrdersService, 'step')) {
-                        // 免费商品直接处理后续逻辑，约定step方法
-                        $appOrdersService->step($order);
+                        $rawProducts = json_decode((string)($rawOrder['products'] ?? ''), true) ?: [];
+                        $stepOrder = $order;
+                        $stepOrder['paid_fee'] = intval($rawOrder['paid_fee'] ?? 0);
+                        $stepOrder['price'] = intval($rawOrder['price'] ?? 0);
+                        if (isset($stepOrder['products']) && is_array($stepOrder['products'])) {
+                            $stepOrder['products']['price'] = intval($rawProducts['price'] ?? 0);
+                        }
+                        $appOrdersService->step($stepOrder);
                     }
                 }
                 // 抖音小程序订单同步
