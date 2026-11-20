@@ -8,8 +8,8 @@ class History extends Base
 {
     public function formatData($data)
     {
-        // 获取应用信息
-        $data['app_info'] = (new Module())->getModule($data['app']);
+        // 获取应用信息（不做云端来源纠正：仅取展示字段，避免触发云端 app/versions）
+        $data['app_info'] = (new Module())->getModule($data['app'], '*', false);
 
         // 解析metadata
         $data['metadata'] = json_decode($data['metadata'], true);

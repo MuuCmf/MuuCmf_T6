@@ -37,7 +37,10 @@ class Base
         //记住登录
         $this->initRemberLogin();
         //当前应用模块信息（含版本号，供模板 ?v={$module.version|default=''} 静态资源缓存刷新使用）
-        View::assign('module', (new Module())->getModule($this->app_name));
+        // 渲染链路不做云端来源纠正：第三个参数传 false，避免 getModule() 在 source != cloud 时
+        // 触发 CloudAppSource::isCloud() → 云端 app/versions，既拖慢页面又反复刷新云端请求记录。
+        // 来源纠正只保留在后台应用管理入口（Admin::initialize()）。
+        View::assign('module', (new Module())->getModule($this->app_name, '*', false));
     }
 
     /** 
@@ -208,7 +211,10 @@ class Base
             return true;
         }
 
-        $m = (new Module())->getModule($this->app_name);
+        // 安装态校验只读库内字段，不做云端来源纠正：
+        // 前台每次渲染都会走这里，若经 getModule() 默认口径会在 source != cloud 时
+        // 请求云端 app/versions，页面响应被云端耗时拖住并污染请求记录。
+        $m = (new Module())->getModule($this->app_name, '*', false);
         if (!empty($m) && $m['name'] ==$this->app_name && $m['is_setup'] == 1) {
             return true;
         }

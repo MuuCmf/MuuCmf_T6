@@ -96,8 +96,8 @@ class Comment extends Base
             $data['user_info'] = query_user($data['uid'], ['nickname', 'avatar']);
             // 获取to_uid用户数据
             $data['to_user_info'] = query_user($data['to_uid'], ['nickname', 'avatar']);
-            // 获取应用信息
-            $data['app_info'] = (new Module())->getModule($data['app']);
+            // 获取应用信息（不做云端来源纠正：仅取展示字段，避免触发云端 app/versions）
+            $data['app_info'] = (new Module())->getModule($data['app'], '*', false);
             //判断是否点赞
             if ((new SupportModel())->yesSupport($data['shopid'], $data['app'], get_uid(), $data['id'], 'Comment')) {
                 $data['support_yesno'] = 1;

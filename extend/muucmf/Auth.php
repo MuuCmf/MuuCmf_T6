@@ -190,12 +190,27 @@ class Auth
     }
 
     /**
+     * 获取用户的有效规则名（供前端按钮权限使用）
+     *
+     * @param int $uid  用户ID
+     * @param int $type 规则类型
+     * @return array
+     */
+    public function getRules(int $uid, int $type = 1): array
+    {
+        if (!$this->_config['auth_on']) {
+            return ['*'];
+        }
+
+        return $this->getAuthList($uid, $type);
+    }
+
+    /**
      * 获得权限列表
      * @param integer $uid  用户id
      * @param integer $type
      */
-    protected function getAuthList($uid, $type)
-    {
+    protected function getAuthList($uid, $type)    {
         static $_authList = array(); //保存用户验证通过的权限列表
         $t = implode(',', (array)$type);
         if (isset($_authList[$uid . $t])) {
@@ -225,8 +240,19 @@ class Auth
         //循环规则，判断结果。
         $authList = array();   //
         foreach ($rules as $rule) {
-            //只要存在就记录
-            $authList[] = strtolower($rule['name']);
+            if (!empty($rule['condition'])) { //根据condition进行验证
+                $user = $this->getUserInfo($uid); //获取用户信息,一维数组
+
+                $command = preg_replace('/\{(\w*?)\}/', '$user[\'\\1\']', $rule['condition']);
+                //dump($command);//debug
+                @(eval('$condition=(' . $command . ');'));
+                if ($condition) {
+                    $authList[] = strtolower($rule['name']);
+                }
+            } else {
+                //只要存在就记录
+                $authList[] = strtolower($rule['name']);
+            }
         }
         $_authList[$uid . $t] = $authList;
         if ($this->_config['auth_type'] == 2) {

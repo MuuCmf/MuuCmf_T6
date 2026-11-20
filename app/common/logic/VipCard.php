@@ -177,8 +177,8 @@ class VipCard extends Base
             $data['category_ids_arr'] = explode(',', $data['category_ids']);
         }
 
-        // 获取单应用数据
-        $app_info = (new Module())->getModule($data['app']);
+        // 获取单应用数据（不做云端来源纠正：仅取展示字段，避免触发云端 app/versions）
+        $app_info = (new Module())->getModule($data['app'], '*', false);
         $data['app_info'] = $app_info;
 
         // 获取多应用支持的应用列表
@@ -187,7 +187,7 @@ class VipCard extends Base
             $app_array = explode(',', $data['app']);
             $app_array = array_unique($app_array);
             foreach ($app_array as $app) {
-                $app_list[$app] = (new Module())->getModule($app);
+                $app_list[$app] = (new Module())->getModule($app, '*', false);
             }
             $data['app_list'] = $app_list;
         }

@@ -550,12 +550,12 @@ class Module extends Base
             return true;
         }
 
-        $m = $this->getModule($name);
-        if (!empty($m) && $m['name'] == $name && $m['is_setup'] == 1) {
-            return true;
-        }
-
-        return false;
+        // 安装态只认库内 is_setup，不走 getModule() 的来源纠正：
+        // 前台渲染（initMicroConfig）、模板函数 is_module_installed() 都会高频调用本方法，
+        // 走 getModule() 默认口径会在 source != cloud 时请求云端 app/versions，
+        // 拖慢页面并反复刷新云端「请求记录」。这里只做一次轻量字段查询。
+        $is_setup = $this->where('name', '=', $name)->value('is_setup');
+        return $is_setup !== null && (int) $is_setup === 1;
     }
 
     private function addAction($action)

@@ -367,6 +367,11 @@ class Member extends Api
             $birthday = $birthday > 0 ? $birthday : time();
             $user['birthday'] = date('Y年m月d日', $birthday);
 
+            // 权限规则名列表（与后台菜单 url 一致），供前端 v-permission 控制按钮显隐；
+            // 超管走 CheckRule 的 root 绕过，这里用 * 表示全部规则。
+            $uid = (int)get_uid();
+            $user['permissions'] = $uid === 1 ? ['*'] : (new \muucmf\Auth())->getRules($uid, 1);
+
             return $this->success('success', $user);
         }
         return $this->error('没有查询到用户数据');

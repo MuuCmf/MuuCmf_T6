@@ -29,8 +29,8 @@ class Share extends Base
             // info_id转字符串
             $data['info_id'] = (string)$data['info_id'];
 
-            // 获取应用信息
-            $data['app_info'] = (new Module())->getModule($data['app']);
+            // 获取应用信息（不做云端来源纠正：仅取展示字段，避免触发云端 app/versions）
+            $data['app_info'] = (new Module())->getModule($data['app'], '*', false);
             // 获取用户信息
             $data['user_info'] = query_user($data['uid'], ['nickname', 'avatar']);
             // 设置时间属性
