@@ -9,6 +9,9 @@ class ActionLimit extends Base
 {
     protected $autoWriteTimestamp = true;
 
+    // 表中没有 update_time 字段，仅自动写入 create_time
+    protected $updateTime = false;
+
     var $item = [];
 
     var $code = 1;
@@ -25,29 +28,86 @@ class ActionLimit extends Base
     ];
 
     /**
-     * ban_account  封停帐号
-     * @param $item
+     * 封停账户：将会员状态置为禁用
      */
-    public function banAccount($item)
+    public function banAccount($item, $val = null)
     {
-        //TODO 禁用账号
+        $uid = isset($item['uid']) ? (int)$item['uid'] : 0;
+        if ($uid <= 0) {
+            // 无具体用户（如注册前按 IP 统计）时退化为警告提示
+            $this->warning($item, $val);
+            return;
+        }
+        Db::name('member')->where('uid', $uid)->update(['status' => 0]);
+        //同步失效当前会话与持久令牌，避免封停后已登录用户继续操作
+        session('user_auth', null);
+        session('user_auth_sign', null);
+        Db::name('user_token')->where('uid', $uid)->delete();
+        if ($this->code) {
+            $this->code = 0;
+            $this->msg = '操作过于频繁，账号已被封停';
+        }
     }
 
-    public function banIp($item, $val)
+    /**
+     * 封禁IP：写入封禁表，由全局中间件拦截
+     */
+    public function banIp($item, $val = null)
     {
-        //TODO 进行封停IP的操作
+        $ip = !empty($item['action_ip']) ? $item['action_ip'] : request()->ip();
+        if (!$ip || !filter_var($ip, FILTER_VALIDATE_IP)) {
+            return;
+        }
+
+        //默认封禁 1 小时；限制项配置了周期时按周期时长封禁
+        $seconds = 3600;
+        if (!empty($val['time_unit']) && !empty($val['time_number'])) {
+            $seconds = max(60, time() - get_time_ago($val['time_unit'], $val['time_number'], time()));
+        }
+
+        try {
+            Db::name('action_ban_ip')->replace()->insert([
+                'ip'          => $ip,
+                'expire_time' => time() + $seconds,
+                'create_time' => time(),
+            ]);
+        } catch (\Throwable $e) {
+            //封禁表未初始化时不影响主流程
+            return;
+        }
+
+        if ($this->code) {
+            $this->code = 0;
+            $this->msg = '操作过于频繁，当前IP已被限制访问';
+        }
     }
 
     public function warning($item, $val)
     {
-        $this->code = 0;
-        $this->msg = lang('_OPERATION_IS_FREQUENT_PLEASE_') . $val['time_number'] . get_time_unit($val['time_unit']) . lang('_AND_THEN_');
-        $this->url = url();
+        //多条限制命中时保留首次处罚结果，不被后续限制覆盖
+        if ($this->code) {
+            $this->code = 0;
+            // 使用中文兜底文案，避免缺少语言包时直接暴露语言键名
+            $this->msg = '操作过于频繁，请等待' . $val['time_number'] . get_time_unit($val['time_unit']) . '后再试';
+            $this->url = PHP_SAPI === 'cli' ? '' : url();
+        }
     }
 
-    public function logoutAccount($item, $val)
+    /**
+     * 强制退出登陆：清除会话与持久令牌（JWT 为无状态，已签发令牌到期前仍有效）
+     */
+    public function logoutAccount($item, $val = null)
     {
-        //TODO 强制退出登陆
+        $uid = isset($item['uid']) ? (int)$item['uid'] : 0;
+        session('user_auth', null);
+        session('user_auth_sign', null);
+        if ($uid > 0) {
+            Db::name('user_token')->where('uid', $uid)->delete();
+        }
+        if ($this->code) {
+            $this->code = 0;
+            $this->msg = '操作过于频繁，账号已被强制退出登陆';
+        }
     }
 
     public function addCheckItem($action = null, $model = null, $record_id = null, $uid = null, $ip = false)
@@ -81,24 +141,37 @@ class ActionLimit extends Base
         }
         unset($k, $v);
 
-        $limitList = $this->where('action_list', 'like', '%' . $item['action'] . '%')->where('status', '=', 1)->select();
-        $item['action_id'] = Db::name('action')->where('name', $item['action'])->field('id')->find();
-        $item['action_id'] = implode($item['action_id']);
+        $actionId = Db::name('action')->where('name', $item['action'])->value('id');
+        if (!$actionId) {
+            return;
+        }
+        // action_list 为空表示对所有行为生效，否则按 [行为名] 精确匹配
+        $limitList = $this->where('status', '=', 1)
+            ->where(function ($query) use ($item) {
+                $query->where('action_list', 'like', '%[' . $item['action'] . ']%')
+                    ->whereOr('action_list', '=', '');
+            })
+            ->select();
+        $item['action_id'] = $actionId;
         unset($item['action']);
 
+        $punished = [];
         foreach ($limitList as &$val) {
             $ago = get_time_ago($val['time_unit'], $val['time_number'], time());
 
-            $item['create_time'] = ['egt', $ago];
-
-            $log = Db::name('action_log')->where($item)->order('create_time desc')->select();
+            $log = Db::name('action_log')->where($item)->where('create_time', '>=', $ago)->order('create_time desc')->select();
 
             if (count($log) >= $val['frequency']) {
                 $punishes = explode(',', $val['punish']);
                 foreach ($punishes as $punish) {
                     //执行惩罚
                     $punish = Str::camel($punish);
+                    //同一处罚在多条限制命中时只执行一次
+                    if (isset($punished[$punish])) {
+                        continue;
+                    }
                     if (method_exists($this, $punish)) {
+                        $punished[$punish] = true;
                         $this->$punish($item, $val);
                     }
                 }
@@ -157,8 +230,13 @@ class ActionLimit extends Base
         $punish = $this->punish;
         $return = array();
         foreach ($key as $val) {
+            $val = trim((string)$val);
+            if ($val === '') {
+                continue;
+            }
             foreach ($punish as $v) {
-                if ($v[0] == $val) {
+                // 兼容 camelCase 与 snake_case 两种历史存储格式
+                if ($v[0] === $val || $v[0] === Str::camel($val)) {
                     $return[] = $v[1];
                 }
             }

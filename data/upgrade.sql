@@ -892,3 +892,68 @@ WHERE `module` = 'admin' AND LOWER(`url`) IN (
   'admin/wechatofficial/editautoreply'
 );
 
+-- 行为日志表补充时间索引，优化时间筛选与控制台按天聚合
+ALTER TABLE `muucmf_action_log` ADD INDEX `create_time_ix` (`create_time`);
+ALTER TABLE `muucmf_action_log` ADD INDEX `status_create_time_ix` (`status`, `create_time`);
+
+-- 新增后台操作行为定义，供写操作记录中间件使用
+INSERT INTO `muucmf_action` (`name`, `title`, `remark`, `rule`, `log`, `type`, `status`, `create_time`, `update_time`, `module`)
+SELECT 'admin_operation', '后台操作', '后台写操作统一记录', '', '', 1, 1, UNIX_TIMESTAMP(), 0, ''
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `muucmf_action` WHERE `name` = 'admin_operation');
+
+-- 行为日志归档表，供 php think action:archive 使用
+CREATE TABLE IF NOT EXISTS `muucmf_action_log_archive` (
+  `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'ID',
+  `action_id` int(10) UNSIGNED NOT NULL DEFAULT '0' COMMENT '行为id',
+  `uid` int(10) UNSIGNED NOT NULL DEFAULT '0' COMMENT '执行用户id',
+  `action_ip` varchar(128) NOT NULL DEFAULT '' COMMENT '执行行为者ip',
+  `model` varchar(50) NOT NULL DEFAULT '' COMMENT '触发行为的表',
+  `record_id` varchar(64) NOT NULL DEFAULT '' COMMENT '触发行为的数据id',
+  `remark` text NULL DEFAULT NULL COMMENT '日志备注',
+  `status` tinyint(2) NOT NULL DEFAULT '1' COMMENT '状态',
+  `create_time` int(10) UNSIGNED NOT NULL DEFAULT '0' COMMENT '执行行为的时间',
+  PRIMARY KEY (`id`),
+  KEY `user_id_ix` (`uid`),
+  KEY `create_time_ix` (`create_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='行为日志归档表' ROW_FORMAT=COMPACT;
+
+-- 修复行为限制编辑把展示文案回写为原始值造成的配置污染（可重复执行）
+UPDATE `muucmf_action_limit` SET `action_list` = '' WHERE `action_list` = '[所有行为]';
+UPDATE `muucmf_action_limit` SET `action_list` = '' WHERE `action_list` = '[]';
+UPDATE `muucmf_action_limit` l
+INNER JOIN `muucmf_action` a ON l.`action_list` = CONCAT('[', a.`title`, ']')
+SET l.`action_list` = CONCAT('[', a.`name`, ']');
+UPDATE `muucmf_action_limit` SET `punish` = 'warning' WHERE `punish` = '警告并禁止';
+UPDATE `muucmf_action_limit` SET `punish` = 'logout_account' WHERE `punish` IN ('强制退出登陆', '强制退出登录');
+UPDATE `muucmf_action_limit` SET `punish` = 'ban_account' WHERE `punish` = '封停账户';
+UPDATE `muucmf_action_limit` SET `punish` = 'ban_ip' WHERE `punish` IN ('封IP', '封禁IP');
+
+-- 修复初始数据 title/name 颠倒
+UPDATE `muucmf_action_limit` SET `title` = '注册限制', `name` = 'reg' WHERE `id` = 1 AND `title` = 'reg' AND `name` = '注册限制';
+UPDATE `muucmf_action_limit` SET `title` = '输密码', `name` = 'input_password' WHERE `id` = 2 AND `title` = 'input_password' AND `name` = '输密码';
+
+-- 补全「用户」主菜单下的行为日志相关菜单与权限节点（可重复执行）
+INSERT IGNORE INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
+('4B50BE30-7560-B98B-EA20-7EDBD8E18806', '行为&积分规则', 'D18841ED-C034-2E7A-D0B2-92D0AC647179', 40, 'admin/Action/list', 0, 0, '', '行为管理', 0, 'hand-pointer-o', 'admin'),
+('05929499-FF7F-7615-C021-EDECADD02115', '行为限制列表', 'D18841ED-C034-2E7A-D0B2-92D0AC647179', 41, 'admin/action/limit', 0, 0, '', '行为管理', 0, 'ban', 'admin'),
+('113D646E-6D67-CF09-8C2C-4B10D57A6902', '行为日志', 'D18841ED-C034-2E7A-D0B2-92D0AC647179', 42, 'admin/Action/log', 0, 0, '', '行为管理', 0, 'list-ul', 'admin'),
+('522792D6-A201-8A8A-ADA2-BCFC57263904', '新增、编辑用户行为', '4B50BE30-7560-B98B-EA20-7EDBD8E18806', 0, 'admin/action/edit', 1, 0, '', '', 0, '', 'admin'),
+('D8BE4559-1E66-2C78-E87B-A707E8C1CF7E', '变更行为状态', '4B50BE30-7560-B98B-EA20-7EDBD8E18806', 0, 'admin/action/setStatus', 1, 0, '', '', 0, '', 'admin'),
+('0F3D6CB1-0C7E-4292-CF19-6E32FC9D2F8D', '查看行为日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/detail', 1, 0, '', '', 0, '', 'admin'),
+('B2B58A3F-7DE2-FFC1-C8CC-92667421754E', '删除日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/remove', 1, 0, '', '', 0, '', 'admin'),
+('A996C9AD-FF89-E8C9-55FB-2F682AC473EA', '清空日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/clear', 1, 0, '', '', 0, '', 'admin'),
+('7E5C1A2B-3D4F-4A6B-8C9D-0E1F2A3B4C5D', '导出日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/csv', 1, 0, '', '', 0, '', 'admin'),
+('3AEDD7F6-0783-715A-9DBB-8C1E8758D616', '新增/编辑行为限制', '05929499-FF7F-7615-C021-EDECADD02115', 0, 'admin/action/limitEdit', 1, 0, '', '', 0, '', 'admin'),
+('B0798577-F1CB-669D-6DE8-BD04145FFDE9', '行为限制启用、禁用、删除', '05929499-FF7F-7615-C021-EDECADD02115', 0, 'admin/action/limitStatus', 1, 0, '', '', 0, '', 'admin');
+
+-- 行为限制封IP处罚存储表（可重复执行）
+CREATE TABLE IF NOT EXISTS `muucmf_action_ban_ip` (
+  `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'ID',
+  `ip` varchar(64) NOT NULL DEFAULT '' COMMENT 'IP地址',
+  `expire_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '解封时间',
+  `create_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '创建时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ip` (`ip`)
+) ENGINE=InnoDB  DEFAULT CHARSET=utf8mb4 COMMENT='行为限制-IP封禁表' ROW_FORMAT=COMPACT;
+

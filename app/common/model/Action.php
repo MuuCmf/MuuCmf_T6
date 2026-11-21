@@ -35,6 +35,16 @@ class Action extends Base
         if (empty($data['rule'])) {
             $data['rule'] = '';
         } else {
+            if (!is_array($data['rule'])) {
+                $this->error = '积分规则格式错误';
+                return false;
+            }
+            //校验积分规则，避免非法表达式/缺失参数在行为触发时抛异常
+            $check = $this->validateActionRules($data['rule']);
+            if ($check !== true) {
+                $this->error = $check;
+                return false;
+            }
             $data['rule'] = json_encode($data['rule']);
         }
 
@@ -93,14 +103,57 @@ class Action extends Base
     }
 
     /**
+     * 校验积分规则
+     * @param array $rules 规则数组（会就地规整 field/rule/cycle/max）
+     * @return bool|string true 表示通过，否则返回错误提示
+     */
+    private function validateActionRules(array &$rules)
+    {
+        $scoreTypes = array_map('intval', Db::name('score_type')->where('status', 1)->column('id'));
+
+        foreach ($rules as $index => &$rule) {
+            $no = $index + 1;
+
+            //积分类型必须存在且启用
+            $field = isset($rule['field']) ? intval($rule['field']) : 0;
+            if ($field <= 0 || !in_array($field, $scoreTypes, true)) {
+                return '第' . $no . '条积分规则的积分类型无效或已停用';
+            }
+
+            //积分字段为整数列，操作值只允许整数（可带正负号）
+            $expr = isset($rule['rule']) ? trim((string)$rule['rule']) : '';
+            if (!preg_match('/^[+-]?\d+$/', $expr) || intval($expr) == 0) {
+                return '第' . $no . '条积分规则的操作值必须是 0 以外的整数，例如 10 或 -5';
+            }
+
+            //周期与次数必须同时填写，同时为 0 表示不限制
+            $cycle = isset($rule['cycle']) && $rule['cycle'] !== '' ? intval($rule['cycle']) : 0;
+            $max = isset($rule['max']) && $rule['max'] !== '' ? intval($rule['max']) : 0;
+            if ($cycle < 0 || $max < 0) {
+                return '第' . $no . '条积分规则的周期和次数不能为负数';
+            }
+            if (($cycle > 0) !== ($max > 0)) {
+                return '第' . $no . '条积分规则的周期与最大次数必须同时填写';
+            }
+
+            $rule['field'] = $field;
+            $rule['rule'] = $expr;
+            $rule['cycle'] = $cycle;
+            $rule['max'] = $max;
+        }
+        unset($rule);
+
+        return true;
+    }
+
+    /**
      * 解析行为规则
      * 规则定义  table:$table|field:$field|condition:$condition|rule:$rule[|cycle:$cycle|max:$max][;......]
-     * 规则字段解释：table->要操作的数据表，不需要加表前缀；
-     *              field->要操作的字段；
-     *              condition->操作的条件，目前支持字符串，默认变量{$self}为执行行为的用户
-     *              rule->对字段进行的具体操作，目前支持四则混合运算，如：1+score*2/2-3
-     *              cycle->执行周期，单位（小时），表示$cycle小时内最多执行$max次
-     *              max->单个周期内的最大执行次数（$cycle和$max必须同时定义，否则无效）
+     * 规则字段解释：table->保留字段，仅兼容历史规则，暂未使用；
+     *              field->积分类型ID，对应 score_type.id；
+     *              rule->积分操作值，仅支持整数（可带正负号），如：10、-5；
+     *              cycle->执行周期，单位（小时）；
+     *              max->单个周期内的最大执行次数（$cycle和$max必须同时为正，同时为0表示不限制）
      * 单个行为后可加 ； 连接其他规则
      * @param string $action 行为id或者name
      * @param int $self 替换规则里的变量为执行用户的id
@@ -163,49 +216,94 @@ class Action extends Base
         }
         $return = true;
 
-        $action_log = Db::name('ActionLog')->where(['id' => $log_id])->find();
-
+        $action_log = Db::name('ActionLog')->where(['id' => $log_id])->find()
+            ?: ['model' => '', 'record_id' => 0, 'remark' => ''];
 
         //行为日志
+        $logScores = [];
         foreach ($rules as $rule) {
-
-            //检查执行周期
-            $map = [];
-            $map[] = ['action_id', '=', $action_id];
-            $map[] = ['uid', '=', $uid];
-            $map[] = ['create_time',  '>', time() - intval($rule['cycle']) * 3600];
-            $exec_count = Db::name('ActionLog')->where($map)->count();
-            if ($exec_count > $rule['max']) {
+            //规则自校验：历史脏数据直接跳过，避免异常中断调用方（如登录流程）
+            $fieldId = isset($rule['field']) ? intval($rule['field']) : 0;
+            $expr = isset($rule['rule']) ? trim((string)$rule['rule']) : '';
+            if ($fieldId <= 0 || !preg_match('/^[+-]?\d+$/', $expr)) {
                 continue;
             }
 
-            //获取现在的积分数量
-            $memberModel = new \app\common\model\Member();
-            $field = 'score' . $rule['field'];
-            $nowScore = $memberModel->where(['uid' => $uid])->value($field);
-            $rule['rule'] = (is_bool(strpos($rule['rule'], '+')) ? '+' : '') . $rule['rule'];
-            $rule['rule'] = is_bool(strpos($rule['rule'], '-')) ?  $rule['rule'] : substr($rule['rule'], 1);
-            //应该设置的积分
-            $newScore = floatval($nowScore) + $rule['rule'];
-            //设置积分 //执行数据库操作
-            $res = $memberModel->where(['uid' => $uid, 'status' => 1])->save([$field => $newScore]);
-            if (!$res) {
-                $return = false;
-            } else {
+            //积分类型必须存在且启用，否则不发放
+            $sType = Db::name('score_type')->where(['id' => $fieldId])->find();
+            if (empty($sType) || $sType['status'] != 1) {
+                continue;
+            }
+
+            $value = intval($expr);
+            if ($value == 0) {
+                continue;
+            }
+
+            //检查执行周期：周期与次数必须同时为正，否则视为不限制
+            if (isset($rule['cycle'], $rule['max']) && intval($rule['cycle']) > 0 && intval($rule['max']) > 0) {
+                $map = [];
+                $map[] = ['action_id', '=', $action_id];
+                $map[] = ['uid', '=', $uid];
+                $map[] = ['create_time', '>', time() - intval($rule['cycle']) * 3600];
+                $exec_count = Db::name('ActionLog')->where($map)->count();
+                if ($exec_count > intval($rule['max'])) {
+                    continue;
+                }
+            }
+
+            //加减积分：事务内按行加锁读取，避免并发丢更新，并保证扣减后不低于 0
+            $field = 'score' . $fieldId;
+            Db::startTrans();
+            try {
+                $nowScore = Db::name('member')->where(['uid' => $uid, 'status' => 1])->lock(true)->value($field);
+                if ($nowScore === null) {
+                    Db::rollback();
+                    $return = false;
+                    continue;
+                }
+
+                $nowScore = intval($nowScore);
+                $newScore = $nowScore + $value;
+                $realChange = $value;
+                if ($newScore < 0) {
+                    $newScore = 0;
+                    $realChange = -$nowScore;
+                }
+
+                if ($realChange == 0) {
+                    Db::rollback();
+                    continue;
+                }
+
+                $res = Db::name('member')->where(['uid' => $uid, 'status' => 1])->update([$field => $newScore]);
+                if (!$res) {
+                    Db::rollback();
+                    $return = false;
+                    continue;
+                }
+
+                $log_score = '【' . $sType['title'] . '：' . ($realChange > 0 ? '+' : '') . $realChange . $sType['unit'] . '】';
+
+                //按实际增减方向记账，避免负数规则被记成增加
+                $action = $realChange < 0 ? 'dec' : 'inc';
                 $scoreModel = new \app\common\model\ScoreLog();
+                $scoreModel->addScoreLog($uid, $fieldId, $action, abs($realChange), $action_log['model'], $action_log['record_id'], $action_log['remark'] . $log_score);
 
-                $sType = Db::name('score_type')->where(['id' => $rule['field']])->find();
-                $log_score = '';
-                $log_score .= '【' . $sType['title'] . '：' . $rule['rule'] . $sType['unit'] . '】';
-
-                $action = strpos($rule['rule'], '-') ? 'dec' : 'inc';
-                //写积分日志
-                $scoreModel->addScoreLog($uid, $rule['field'], $action, substr($rule['rule'], 1, strlen($rule['rule']) - 1), $action_log['model'], $action_log['record_id'], $action_log['remark'] . '【' . $sType['title'] . '：' . $rule['rule'] . $sType['unit'] . '】');
+                $logScores[] = $log_score;
+                Db::commit();
+            } catch (\Throwable $e) {
+                Db::rollback();
+                $return = false;
+                continue;
             }
+        }
 
-            if (isset($log_score)) {
-                Db::name('ActionLog')->where(['id' => $log_id])->update(['remark' => $action_log['remark'] . ',' . $log_score]);
-            }
+        //多条规则命中时累加积分说明，避免相互覆盖
+        if (!empty($logScores)) {
+            Db::name('ActionLog')->where(['id' => $log_id])->update([
+                'remark' => $action_log['remark'] . ',' . implode(',', $logScores),
+            ]);
         }
 
         return $return;

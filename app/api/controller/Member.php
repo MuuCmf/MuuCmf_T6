@@ -11,6 +11,7 @@ use think\exception\ValidateException;
 use thans\jwt\facade\JWTAuth;
 use app\common\model\Verify;
 use app\common\model\Attachment;
+use app\common\model\ActionLimit;
 
 /**
  * @title 用户接口类
@@ -65,12 +66,12 @@ class Member extends Api
                 return $this->error('账号不能为空');
             }
 
-            // 行为限制验证
-            // $ActionLimit = new ActionLimit();
-            // $return = $ActionLimit->checkActionLimit('reg', 'member', 1, 1, true);
-            // if ($return && !$return['code']) {
-            //     return $this->error($return['msg'], $return['url']);
-            // }
+            // 行为限制验证：按注册 IP 统计时间窗口内的注册次数（uid 传 0，避免按单一用户统计）
+            $actionLimit = new ActionLimit();
+            $limitResult = $actionLimit->checkActionLimit('reg', 'member', 1, 0, true);
+            if ($limitResult && empty($limitResult['code'])) {
+                return $this->error($limitResult['msg']);
+            }
 
             //昵称注册开关
             if (config('system.USER_NICKNAME_SWITCH') == 0) {

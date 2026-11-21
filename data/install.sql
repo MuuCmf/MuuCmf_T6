@@ -30,7 +30,8 @@ INSERT INTO `muucmf_action` (`id`, `name`, `title`, `remark`, `rule`, `log`, `ty
 (3, 'user_login', '用户登录', '积分+10，每天一次', '[{"table":"member","field":"1","rule":"10","cycle":"24","max":"1"}]', '[user|get_nickname]在[time|time_format]登录了账号', 1, 1, 0, 1428397656, ''),
 (4, 'update_config', '更新配置', '新增或修改或删除配置', '', '', 1, 1, 0, 1383294988, ''),
 (7, 'update_channel', '更新导航', '新增或修改或删除导航', '', '', 1, 1, 0, 1383296301, ''),
-(8, 'update_menu', '更新菜单', '新增或修改或删除菜单', '', '', 1, 1, 0, 1383296392, '');
+(8, 'update_menu', '更新菜单', '新增或修改或删除菜单', '', '', 1, 1, 0, 1383296392, ''),
+(9, 'admin_operation', '后台操作', '后台写操作统一记录', '', '', 1, 1, 0, 1383296392, '');
 
 -- --------------------------------------------------------
 
@@ -56,13 +57,28 @@ CREATE TABLE IF NOT EXISTS `muucmf_action_limit` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB  DEFAULT CHARSET=utf8mb4 COMMENT='行为限制表' ROW_FORMAT=COMPACT;
 
+-- --------------------------------------------------------
+
+--
+-- 表的结构 `muucmf_action_ban_ip`
+--
+
+CREATE TABLE IF NOT EXISTS `muucmf_action_ban_ip` (
+  `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'ID',
+  `ip` varchar(64) NOT NULL DEFAULT '' COMMENT 'IP地址',
+  `expire_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '解封时间',
+  `create_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '创建时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ip` (`ip`)
+) ENGINE=InnoDB  DEFAULT CHARSET=utf8mb4 COMMENT='行为限制-IP封禁表' ROW_FORMAT=COMPACT;
+
 --
 -- 转存表中的数据 `muucmf_action_limit`
 --
 
 INSERT INTO `muucmf_action_limit` (`id`, `title`, `name`, `frequency`, `time_number`, `time_unit`, `punish`, `if_message`, `message_content`, `action_list`, `status`, `create_time`, `module`) VALUES
-(1, 'reg', '注册限制', 1, 1, 'minute', 'warning', 0, '', '[reg]', 1, 0, 'all'),
-(2, 'input_password', '输密码', 3, 1, 'minute', 'warning', 0, '', '[input_password]', 1, 0, 'all');
+(1, '注册限制', 'reg', 1, 1, 'minute', 'warning', 0, '', '[reg]', 1, 0, 'all'),
+(2, '输密码', 'input_password', 3, 1, 'minute', 'warning', 0, '', '[input_password]', 1, 0, 'all');
 
 -- --------------------------------------------------------
 
@@ -84,8 +100,29 @@ CREATE TABLE IF NOT EXISTS `muucmf_action_log` (
   PRIMARY KEY (`id`),
   KEY `action_ip_ix` (`action_ip`),
   KEY `action_id_ix` (`action_id`),
-  KEY `user_id_ix` (`uid`)
+  KEY `user_id_ix` (`uid`),
+  KEY `create_time_ix` (`create_time`),
+  KEY `status_create_time_ix` (`status`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='行为日志表' ROW_FORMAT=COMPACT;
+
+--
+-- 表的结构 `muucmf_action_log_archive`
+--
+DROP TABLE IF EXISTS `muucmf_action_log_archive`;
+CREATE TABLE IF NOT EXISTS `muucmf_action_log_archive` (
+  `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'ID',
+  `action_id` int(10) UNSIGNED NOT NULL DEFAULT '0' COMMENT '行为id',
+  `uid` int(10) UNSIGNED NOT NULL DEFAULT '0' COMMENT '执行用户id',
+  `action_ip` varchar(128) NOT NULL DEFAULT '' COMMENT '执行行为者ip',
+  `model` varchar(50) NOT NULL DEFAULT '' COMMENT '触发行为的表',
+  `record_id` varchar(64) NOT NULL DEFAULT '' COMMENT '触发行为的数据id',
+  `remark` text NULL DEFAULT NULL COMMENT '日志备注',
+  `status` tinyint(2) NOT NULL DEFAULT '1' COMMENT '状态',
+  `create_time` int(10) UNSIGNED NOT NULL DEFAULT '0' COMMENT '执行行为的时间',
+  PRIMARY KEY (`id`),
+  KEY `user_id_ix` (`uid`),
+  KEY `create_time_ix` (`create_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='行为日志归档表' ROW_FORMAT=COMPACT;
 
 --
 -- 表的结构 `muucmf_address`
@@ -1127,7 +1164,18 @@ INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, 
 ('C1D2E3F4-1627-4B38-9E5A-6F0B1C2D3E4F', '消息类型', '8F5C83E0-3753-C731-4EEF-5D004137B11D', 24, 'admin/messagecenter/type', 0, 0, '', '消息中心', 0, 'tags', 'admin'),
 ('D2E3F4A5-2738-4C49-AF6B-7A1C2D3E4F50', '类型保存', 'C1D2E3F4-1627-4B38-9E5A-6F0B1C2D3E4F', 0, 'admin/messagecenter/typesave', 1, 0, '', '消息中心', 0, '', 'admin'),
 ('E3F4A5B6-3849-4D5A-B07C-8B2D3E4F5061', '类型启停', 'C1D2E3F4-1627-4B38-9E5A-6F0B1C2D3E4F', 1, 'admin/messagecenter/typestatus', 1, 0, '', '消息中心', 0, '', 'admin'),
-('9DAFB0C1-D2E3-4CF4-8A05-0B10C1D2EFAC', '记录删除', 'C6E3F405-1627-4C38-8D49-E5FA0B1C3245', 11, 'admin/messagecenter/recorddelete', 1, 0, '', '消息中心', 0, '', 'admin');
+('9DAFB0C1-D2E3-4CF4-8A05-0B10C1D2EFAC', '记录删除', 'C6E3F405-1627-4C38-8D49-E5FA0B1C3245', 11, 'admin/messagecenter/recorddelete', 1, 0, '', '消息中心', 0, '', 'admin'),
+('4B50BE30-7560-B98B-EA20-7EDBD8E18806', '行为&积分规则', 'D18841ED-C034-2E7A-D0B2-92D0AC647179', 40, 'admin/Action/list', 0, 0, '', '行为管理', 0, 'hand-pointer-o', 'admin'),
+('05929499-FF7F-7615-C021-EDECADD02115', '行为限制列表', 'D18841ED-C034-2E7A-D0B2-92D0AC647179', 41, 'admin/action/limit', 0, 0, '', '行为管理', 0, 'ban', 'admin'),
+('113D646E-6D67-CF09-8C2C-4B10D57A6902', '行为日志', 'D18841ED-C034-2E7A-D0B2-92D0AC647179', 42, 'admin/Action/log', 0, 0, '', '行为管理', 0, 'list-ul', 'admin'),
+('522792D6-A201-8A8A-ADA2-BCFC57263904', '新增、编辑用户行为', '4B50BE30-7560-B98B-EA20-7EDBD8E18806', 0, 'admin/action/edit', 1, 0, '', '', 0, '', 'admin'),
+('D8BE4559-1E66-2C78-E87B-A707E8C1CF7E', '变更行为状态', '4B50BE30-7560-B98B-EA20-7EDBD8E18806', 0, 'admin/action/setStatus', 1, 0, '', '', 0, '', 'admin'),
+('0F3D6CB1-0C7E-4292-CF19-6E32FC9D2F8D', '查看行为日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/detail', 1, 0, '', '', 0, '', 'admin'),
+('B2B58A3F-7DE2-FFC1-C8CC-92667421754E', '删除日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/remove', 1, 0, '', '', 0, '', 'admin'),
+('A996C9AD-FF89-E8C9-55FB-2F682AC473EA', '清空日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/clear', 1, 0, '', '', 0, '', 'admin'),
+('7E5C1A2B-3D4F-4A6B-8C9D-0E1F2A3B4C5D', '导出日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/csv', 1, 0, '', '', 0, '', 'admin'),
+('3AEDD7F6-0783-715A-9DBB-8C1E8758D616', '新增/编辑行为限制', '05929499-FF7F-7615-C021-EDECADD02115', 0, 'admin/action/limitEdit', 1, 0, '', '', 0, '', 'admin'),
+('B0798577-F1CB-669D-6DE8-BD04145FFDE9', '行为限制启用、禁用、删除', '05929499-FF7F-7615-C021-EDECADD02115', 0, 'admin/action/limitStatus', 1, 0, '', '', 0, '', 'admin');
 
 -- --------------------------------------------------------
 

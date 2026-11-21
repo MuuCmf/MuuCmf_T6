@@ -24,7 +24,9 @@ class Admin extends Base
 
     protected $middleware = [
         // 鉴权中间件
-        'app\admin\middleware\CheckRule::class'
+        'app\admin\middleware\CheckRule::class',
+        // 后台写操作日志中间件
+        'app\admin\middleware\RecordOperation::class'
     ];
     /**
      * 构造方法

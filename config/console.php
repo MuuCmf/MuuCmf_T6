@@ -8,5 +8,6 @@ return [
         'crontab' => 'app\common\command\Crontab',
         'gateway:im' => 'app\im\command\GatewayWorker',
         'refund:reconcile' => 'app\common\command\RefundReconcile',
+        'action:archive' => 'app\common\command\ActionLogArchive',
     ],
 ];

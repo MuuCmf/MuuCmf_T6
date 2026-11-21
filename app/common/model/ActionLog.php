@@ -19,7 +19,7 @@ class ActionLog extends Base
 	{
 		//参数检查
 		if (empty($action) || empty($model) || empty($record_id)) {
-			return '参数不能为空';
+			return false;
 		}
 		if (empty($uid)) {
 			return false;
@@ -28,8 +28,8 @@ class ActionLog extends Base
 		//查询行为,判断是否执行
 		$action_info = Db::name('action')->where('name', $action)->find();
 
-		if ($action_info['status'] != 1) {
-			return '该行为被禁用或删除';
+		if (empty($action_info) || $action_info['status'] != 1) {
+			return false;
 		}
 
 		//插入行为日志
@@ -50,14 +50,18 @@ class ActionLog extends Base
 				$log['data'] = ['user' => $uid, 'model' => $model, 'record' => $record_id, 'time' => time()];
 
 
+				//日志模板中允许调用的安全函数白名单，避免管理员写入任意函数
+				$safeFunctions = ['get_nickname', 'get_username', 'time_format'];
+
 				if (isset($match[1])) {
 					foreach ($match[1] as $value) {
 						$param = explode('|', $value);
+						$paramValue = $log[$param[0]] ?? '';
 
-						if (isset($param[1])) {
-							$replace[] = call_user_func($param[1], $log[$param[0]]);
+						if (isset($param[1]) && in_array($param[1], $safeFunctions, true) && function_exists($param[1])) {
+							$replace[] = call_user_func($param[1], $paramValue);
 						} else {
-							$replace[] = $log[$param[0]];
+							$replace[] = $paramValue;
 						}
 					}
 				}
@@ -67,11 +71,14 @@ class ActionLog extends Base
 				$data['remark'] = $action_info['log'];
 			}
 		} else {
-			//未定义日志规则，记录操作url
-			$data['remark'] = '操作url：' . $_SERVER['REQUEST_URI'];
+			//未定义日志规则，记录操作url（CLI 场景没有请求地址）
+			$data['remark'] = '操作url：' . (PHP_SAPI === 'cli' ? 'cli' : request()->url());
 		}
 
-		$res = $log_id = $this->insertGetId($data);
+		$log_id = $this->insertGetId($data);
+		if (!$log_id) {
+			return false;
+		}
 
 	    //解析积分规则并执行
 		$ActionModel = new Action();
@@ -79,10 +86,10 @@ class ActionLog extends Base
 	        //解析行为
 	        $rules = $ActionModel->parseAction($action, $uid);
 	        //执行行为
-	        $res = $ActionModel->executeAction($rules, $action_info['id'], $uid, $log_id);
+	        $ActionModel->executeAction($rules, $action_info['id'], $uid, $log_id);
 	    }
 
-		return $res;
+		return true;
 	}
 
 	
