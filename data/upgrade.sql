@@ -838,3 +838,57 @@ ON DUPLICATE KEY UPDATE
   `author_id` = VALUES(`author_id`),
   `status` = 1,
   `update_time` = VALUES(`update_time`);
+
+-- ---------- 14. 后台菜单 hide 修正：按钮权限项不再作为页面菜单下发（幂等） ----------
+-- 背景：muucmf_menu 同时承载路由与按钮权限，新增/编辑/状态等操作项在历史种子里 hide=0，
+--       admin/menu/tree 会把它们当页面菜单返回，前端只能注册成 404 兜底路由。
+-- 处理：按 url 统一置 hide=1（LOWER 兼容历史驼峰写法，module 限定 admin；覆盖菜单被重建、id 变化的情况）。
+-- 影响：仅影响菜单树展示与前端路由；权限树走 auth_rule 关联、不读 hide，角色权限不变。
+-- 说明：install.sql 已同步为 hide=1；本段可重复执行，存量库也可单独执行 data/menu_hide_20261121.sql。
+UPDATE `muucmf_menu` SET `hide` = 1
+WHERE `module` = 'admin' AND LOWER(`url`) IN (
+  'admin/announce/edit',
+  'admin/announce/status',
+  'admin/attachment/del',
+  'admin/auth/access',
+  'admin/auth/groupedit',
+  'admin/auth/groupstatus',
+  'admin/auth/removefromgroup',
+  'admin/auth/user',
+  'admin/authentication/verify',
+  'admin/config/del',
+  'admin/config/edit',
+  'admin/config/save',
+  'admin/extend/edit',
+  'admin/favorites/status',
+  'admin/feedback/status',
+  'admin/field/editfield',
+  'admin/field/editgroup',
+  'admin/field/list',
+  'admin/history/status',
+  'admin/keywords/edit',
+  'admin/keywords/status',
+  'admin/member/avatar',
+  'admin/member/chooseuser',
+  'admin/member/detail',
+  'admin/member/edit',
+  'admin/member/status',
+  'admin/menu/add',
+  'admin/menu/edit',
+  'admin/menu/import',
+  'admin/module/install',
+  'admin/module/menu',
+  'admin/module/menuedit',
+  'admin/module/uninstall',
+  'admin/role/edit',
+  'admin/role/groupedit',
+  'admin/role/groupstatus',
+  'admin/role/status',
+  'admin/score/clear',
+  'admin/score/typestatus',
+  'admin/seo/edit',
+  'admin/seo/status',
+  'admin/tominiprogram/status',
+  'admin/wechatofficial/editautoreply'
+);
+

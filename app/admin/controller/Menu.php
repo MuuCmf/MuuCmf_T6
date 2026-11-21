@@ -68,7 +68,8 @@ class Menu extends Admin
             $where[] = ['module', '=', $app];
         }
         $where[] = ['pid', '=', '0'];
-        $main_menu = $this->MenuModel->where($where)->field('id,pid,title,url,icon,tip,type,module')->order('sort', 'asc')->select()->toArray();
+        $where[] = ['hide', '=', 0];
+        $main_menu = $this->MenuModel->where($where)->field('id,pid,title,url,icon,tip,type,module,hide')->order('sort', 'asc')->select()->toArray();
 
         foreach ($main_menu as $key => $item) {
 
@@ -114,7 +115,7 @@ class Menu extends Admin
                 $map_2_level[] = ['group', '=', $group];
                 $map_2_level[] = ['pid', '=', $item['id']];
                 $map_2_level[] = ['hide', '=', 0];
-                $menu_2_list = $this->MenuModel->where($map_2_level)->field('id,pid,title,url,icon,tip,type,module')->order('sort asc')->select()->toArray();
+                $menu_2_list = $this->MenuModel->where($map_2_level)->field('id,pid,title,url,icon,tip,type,module,hide')->order('sort asc')->select()->toArray();
 
                 // 该分组下没有可见菜单（例如只包含隐藏权限节点）时跳过，避免使用未初始化的 $menus
                 if (empty($menu_2_list)) {
@@ -138,7 +139,7 @@ class Menu extends Admin
                     }
                     $map_3_level[] = ['pid', '=', $v2['id']];
                     $map_3_level[] = ['hide', '=', 0];
-                    $menu_3_list = $this->MenuModel->where($map_3_level)->field('id,pid,title,url,icon,tip,type,module')->order('sort asc')->select()->toArray();
+                    $menu_3_list = $this->MenuModel->where($map_3_level)->field('id,pid,title,url,icon,tip,type,module,hide')->order('sort asc')->select()->toArray();
 
                     // 检测三级菜单权限
                     foreach ($menu_3_list as $k3 => $v3) {

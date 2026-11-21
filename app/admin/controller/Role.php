@@ -264,7 +264,7 @@ class Role extends Admin
 
         $rs = $this->AuthorGroupModel->where('id', 'in', $ids)->update(['status' => $status]);
         if ($rs) {
-            return $this->success('设置成功', $_SERVER['HTTP_REFERER']);
+            return $this->success('设置成功', '', url('group'));
         } else {
             return $this->error('设置失败');
         }
