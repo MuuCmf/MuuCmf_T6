@@ -98,13 +98,13 @@ class McpServer extends Admin
         $transport   = (string)input('post.transport', 'http', 'text'); // 传输协议（http/sse/stdio）
         $url         = (string)input('post.url', '', 'text');        // HTTP/SSE端点地址
         $command     = (string)input('post.command', '', 'text');    // stdio命令
-        $args        = (string)input('post.args', '', 'text');       // stdio参数（JSON数组）
-        $env         = (string)input('post.env', '', 'text');        // 环境变量（JSON对象）
+        $args        = input('post.args', '', 'text');              // stdio参数（JSON数组，兼容数组与JSON字符串）
+        $env         = input('post.env', '', 'text');               // 环境变量（JSON对象，兼容数组与JSON字符串）
         $apiKey      = (string)input('post.apiKey', '', 'text');    // API密钥
         $timeout     = (int)input('post.timeout', 30000, 'intval');  // 超时时间（毫秒）
         $enabled     = $this->parseBool(input('post.enabled'), true); // 是否启用
-        $tools       = (string)input('post.tools', '', 'text');      // 允许的工具列表（JSON数组）
-        $metadata    = (string)input('post.metadata', '', 'text');   // 扩展元数据（JSON对象）
+        $tools       = input('post.tools', '', 'text');             // 允许的工具列表（JSON数组，兼容数组与JSON字符串）
+        $metadata    = input('post.metadata', '', 'text');          // 扩展元数据（JSON对象，兼容数组与JSON字符串）
 
         if (empty($name)) {
             return $this->error('MCP Server 名称不能为空');
@@ -148,19 +148,19 @@ class McpServer extends Admin
             $data['command'] = $command;
         }
         if (!empty($args)) {
-            $data['args'] = is_string($args) ? json_decode($args, true) : $args;
+            $data['args'] = $this->parseJsonField($args);
         }
         if (!empty($env)) {
-            $data['env'] = is_string($env) ? json_decode($env, true) : $env;
+            $data['env'] = $this->parseJsonField($env);
         }
         if (!empty($apiKey)) {
             $data['apiKey'] = $apiKey;
         }
         if (!empty($tools)) {
-            $data['tools'] = is_string($tools) ? json_decode($tools, true) : $tools;
+            $data['tools'] = $this->parseJsonField($tools);
         }
         if (!empty($metadata)) {
-            $data['metadata'] = is_string($metadata) ? json_decode($metadata, true) : $metadata;
+            $data['metadata'] = $this->parseJsonField($metadata);
         }
 
         try {
@@ -184,13 +184,13 @@ class McpServer extends Admin
         $transport   = (string)input('post.transport', '', 'text');  // 传输协议
         $url         = (string)input('post.url', '', 'text');        // HTTP/SSE端点地址
         $command     = (string)input('post.command', '', 'text');    // stdio命令
-        $args        = (string)input('post.args', '', 'text');       // stdio参数（JSON数组）
-        $env         = (string)input('post.env', '', 'text');        // 环境变量（JSON对象）
+        $args        = input('post.args', '', 'text');              // stdio参数（JSON数组，兼容数组与JSON字符串）
+        $env         = input('post.env', '', 'text');               // 环境变量（JSON对象，兼容数组与JSON字符串）
         $apiKey      = input('post.apiKey', null);                   // API密钥（传null清空）
         $timeout     = (int)input('post.timeout', 0, 'intval');      // 超时时间（毫秒）
         $enabled     = $this->parseBool(input('post.enabled')); // 是否启用
-        $tools       = (string)input('post.tools', '', 'text');      // 允许的工具列表（JSON数组）
-        $metadata    = (string)input('post.metadata', '', 'text');   // 扩展元数据（JSON对象）
+        $tools       = input('post.tools', '', 'text');             // 允许的工具列表（JSON数组，兼容数组与JSON字符串）
+        $metadata    = input('post.metadata', '', 'text');          // 扩展元数据（JSON对象，兼容数组与JSON字符串）
 
         if (empty($id)) {
             return $this->error('MCP Server ID 不能为空');
@@ -225,10 +225,10 @@ class McpServer extends Admin
             $data['command'] = $command;
         }
         if (!empty($args)) {
-            $data['args'] = is_string($args) ? json_decode($args, true) : $args;
+            $data['args'] = $this->parseJsonField($args);
         }
         if (!empty($env)) {
-            $data['env'] = is_string($env) ? json_decode($env, true) : $env;
+            $data['env'] = $this->parseJsonField($env);
         }
         if (isset($apiKey)) {
             $data['apiKey'] = $apiKey;
@@ -240,10 +240,10 @@ class McpServer extends Admin
             $data['enabled'] = $enabled;
         }
         if (!empty($tools)) {
-            $data['tools'] = is_string($tools) ? json_decode($tools, true) : $tools;
+            $data['tools'] = $this->parseJsonField($tools);
         }
         if (!empty($metadata)) {
-            $data['metadata'] = is_string($metadata) ? json_decode($metadata, true) : $metadata;
+            $data['metadata'] = $this->parseJsonField($metadata);
         }
 
         try {
@@ -321,8 +321,8 @@ class McpServer extends Admin
         $transport = (string)input('post.transport', 'http', 'text'); // 传输协议
         $url       = (string)input('post.url', '', 'text');          // HTTP/SSE端点地址
         $command   = (string)input('post.command', '', 'text');      // stdio命令
-        $args      = (string)input('post.args', '', 'text');         // stdio参数（JSON数组）
-        $env       = (string)input('post.env', '', 'text');          // 环境变量（JSON对象）
+        $args      = input('post.args', '', 'text');                 // stdio参数（JSON数组，兼容数组与JSON字符串）
+        $env       = input('post.env', '', 'text');                  // 环境变量（JSON对象，兼容数组与JSON字符串）
         $apiKey    = (string)input('post.apiKey', '', 'text');      // API密钥
         $timeout   = (int)input('post.timeout', 30000, 'intval');    // 超时时间（毫秒）
 
@@ -341,10 +341,10 @@ class McpServer extends Admin
             $data['command'] = $command;
         }
         if (!empty($args)) {
-            $data['args'] = is_string($args) ? json_decode($args, true) : $args;
+            $data['args'] = $this->parseJsonField($args);
         }
         if (!empty($env)) {
-            $data['env'] = is_string($env) ? json_decode($env, true) : $env;
+            $data['env'] = $this->parseJsonField($env);
         }
         if (!empty($apiKey)) {
             $data['apiKey'] = $apiKey;
@@ -390,11 +390,11 @@ class McpServer extends Admin
         $transport = (string)input('post.transport', 'http', 'text'); // 传输协议
         $url       = (string)input('post.url', '', 'text');          // HTTP/SSE端点地址
         $command   = (string)input('post.command', '', 'text');      // stdio命令
-        $args      = (string)input('post.args', '', 'text');         // stdio参数（JSON数组）
-        $env       = (string)input('post.env', '', 'text');          // 环境变量（JSON对象）
+        $args      = input('post.args', '', 'text');                 // stdio参数（JSON数组，兼容数组与JSON字符串）
+        $env       = input('post.env', '', 'text');                  // 环境变量（JSON对象，兼容数组与JSON字符串）
         $apiKey    = (string)input('post.apiKey', '', 'text');      // API密钥
         $toolName  = (string)input('post.toolName', '', 'text');    // 工具名称（可选）
-        $params    = (string)input('post.params', '', 'text');       // 工具参数（JSON对象）
+        $params    = input('post.params', '', 'text');               // 工具参数（JSON对象，兼容数组与JSON字符串）
         $timeout   = (int)input('post.timeout', 30000, 'intval');    // 超时时间（毫秒）
 
         $data = [
@@ -412,10 +412,10 @@ class McpServer extends Admin
             $data['command'] = $command;
         }
         if (!empty($args)) {
-            $data['args'] = is_string($args) ? json_decode($args, true) : $args;
+            $data['args'] = $this->parseJsonField($args);
         }
         if (!empty($env)) {
-            $data['env'] = is_string($env) ? json_decode($env, true) : $env;
+            $data['env'] = $this->parseJsonField($env);
         }
         if (!empty($apiKey)) {
             $data['apiKey'] = $apiKey;
@@ -424,7 +424,7 @@ class McpServer extends Admin
             $data['toolName'] = $toolName;
         }
         if (!empty($params)) {
-            $data['params'] = is_string($params) ? json_decode($params, true) : $params;
+            $data['params'] = $this->parseJsonField($params);
         }
 
         try {
@@ -469,6 +469,26 @@ class McpServer extends Admin
         } catch (\RuntimeException $e) {
             return $this->error($e->getMessage());
         }
+    }
+
+    /**
+     * 解析 JSON 字段
+     * @description 前端表单编码提交可能与旧缓存页面不同：新版本提交 JSON 字符串，
+     *              旧版本会被 axios 展开成 env[K]、tools[] 的表单数组；这里两种都接受，
+     *              避免数组被 (string) 转成 "Array" 后 json_decode 失败而落成 null
+     * @param mixed $value 原始提交值
+     * @return mixed 解析后的数组/对象；非法 JSON 返回 null
+     */
+    private function parseJsonField($value)
+    {
+        if (is_array($value)) {
+            return $value;
+        }
+        if (!is_string($value) || '' === $value) {
+            return null;
+        }
+        $decoded = json_decode($value, true);
+        return JSON_ERROR_NONE === json_last_error() ? $decoded : null;
     }
 
     /**

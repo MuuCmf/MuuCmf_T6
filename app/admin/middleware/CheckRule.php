@@ -34,9 +34,7 @@ class CheckRule extends Base
             'admin/module/cv',
             'admin/module/cvlist',
             'admin/config/grouplist',
-            'admin/extend/grouplist',
-            'admin/license/index',
-            'admin/license/fetchcode'
+            'admin/extend/grouplist'
         ];
 
         if (in_array($rule, $except)) {

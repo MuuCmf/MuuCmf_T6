@@ -141,6 +141,12 @@ class Pay extends Api
                     $notify_url .= "/app/{$order_data['app']}";
                 }
 
+                // 渠道支持性校验：未实现的渠道必须显式报错，
+                // 否则会落到"无支付参数"的空返回（前端拿不到支付凭证却收到成功）
+                if (!in_array($order_data['channel'], ['weixin_h5', 'weixin_work', 'weixin_mp', 'h5', 'pc', 'app_android', 'app_ios', 'app_harmony', 'douyin_mp', 'baidu_mp'], true)) {
+                    throw new Exception('当前渠道暂不支持支付：' . $order_data['channel']);
+                }
+
                 // 根据渠道发起支付
                 if (
                     $order_data['channel'] == 'weixin_h5' ||
@@ -518,6 +524,14 @@ class Pay extends Api
             // 记录异常后继续抛出，保持回调非 200 触发微信重试（paid 已回滚，重试可安全补执行业务）
             Log::write('支付回调业务处理异常: ' . $e->getMessage() . ' order_no=' . $order_no);
             throw $e;
+        }
+
+        // 业务层显式返回失败（code=0）时视为回调处理失败：抛异常让渠道收到非成功响应并重试，
+        // 否则会出现"钱已到账、业务未执行（如未授权/未发货），但网关收到 SUCCESS 不再重试"的静默资损
+        if (is_array($result) && array_key_exists('code', $result) && intval($result['code']) === 0) {
+            $fail_msg = (string)($result['msg'] ?? '支付业务处理失败');
+            Log::write('支付回调业务处理未成功: ' . $fail_msg . ' order_no=' . $order_no);
+            throw new Exception($fail_msg);
         }
 
         //消息通知（并发重复回调未抢到订单状态迁移时，业务未重复执行，跳过模板消息避免重复推送）

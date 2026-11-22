@@ -957,3 +957,25 @@ CREATE TABLE IF NOT EXISTS `muucmf_action_ban_ip` (
   UNIQUE KEY `ip` (`ip`)
 ) ENGINE=InnoDB  DEFAULT CHARSET=utf8mb4 COMMENT='行为限制-IP封禁表' ROW_FORMAT=COMPACT;
 
+-- 基础框架「应用 → 云端」分组补充「域名授权」权限菜单（可重复执行，保留云端模块原菜单）
+UPDATE `muucmf_menu`
+SET `title` = '域名授权', `pid` = '7BE5FA0B-7009-AB46-FE7B-A9364ACAF687', `sort` = 1,
+    `url` = 'admin/License/index', `hide` = 0, `type` = 0, `tip` = '',
+    `group` = '云端', `is_dev` = 0, `icon` = 'key', `module` = 'admin'
+WHERE `id` = 'C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D04';
+
+INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`)
+SELECT 'C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D04', '域名授权', '7BE5FA0B-7009-AB46-FE7B-A9364ACAF687', 1, 'admin/License/index', 0, 0, '', '云端', 0, 'key', 'admin'
+FROM DUAL
+WHERE NOT EXISTS (
+  SELECT 1 FROM `muucmf_menu`
+  WHERE `pid` = '7BE5FA0B-7009-AB46-FE7B-A9364ACAF687'
+    AND `url` = 'admin/License/index'
+);
+
+INSERT IGNORE INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
+('C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D11', '校验云端授权状态', 'C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D04', 0, 'admin/License/check', 1, 0, '', '云端', 0, '', 'admin'),
+('C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D12', '激活域名授权', 'C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D04', 0, 'admin/License/activate', 1, 0, '', '云端', 0, '', 'admin'),
+('C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D13', '获取授权码', 'C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D04', 0, 'admin/License/fetchCode', 1, 0, '', '云端', 0, '', 'admin'),
+('C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D14', '导入激活信息', 'C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D04', 0, 'admin/License/import', 1, 0, '', '云端', 0, '', 'admin');
+

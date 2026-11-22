@@ -3,6 +3,7 @@
 namespace app\admin\controller;
 
 use app\admin\lib\CloudSignature;
+use think\facade\Cache;
 
 /**
  * 域名授权激活
@@ -44,6 +45,14 @@ class License extends Admin
      * （云端管理员重置密钥后本地副本即过期，此接口可主动发现该状态）。
      * 只返回校验结论与本地激活元信息，不回显密钥。
      *
+     * 三种结论必须区分开，避免把「网络抖动」误判成「密钥失效」：
+     *   - valid     云端明确接受当前签名
+     *   - rejected  云端明确拒绝（密钥已重置 / 授权停用 / 域名不符）
+     *   - pending   云端不可达或响应异常，本次未得出结论（本地激活态保持）
+     *
+     * 同一份激活密钥 60 秒内复用上次结论（前端每次进页面都会自动校验一次，
+     * 刷新页面时不必重复打云端）。
+     *
      * @return \think\Response
      */
     public function check()
@@ -53,9 +62,20 @@ class License extends Admin
             // 未激活作为结构化结果返回，便于应用管理页据此展示引导横幅而非报错
             return $this->success('', [
                 'valid'         => false,
+                'rejected'      => false,
+                'pending'       => false,
                 'not_activated' => true,
                 'msg'           => '本机未激活，请先完成激活',
+                'checked_at'    => 0,
+                'checked_text'  => '',
             ]);
+        }
+
+        // 缓存键含激活态指纹：激活/换密钥后自动换键，不会复用旧判定
+        $cacheKey = 'cloud_license_check_' . CloudSignature::fingerprint() . '_' . md5((string) $activation['domain']);
+        $cached   = Cache::get($cacheKey);
+        if (is_array($cached) && (int) ($cached['checked_at'] ?? 0) > time() - 60) {
+            return $this->success('', $this->checkPayload($activation, $cached));
         }
 
         $sig = CloudSignature::payload('authorization.allapp');
@@ -67,23 +87,63 @@ class License extends Admin
             $res = json_decode((string) $raw, true);
         } catch (\Throwable $e) {
             trace('cloud license check exception: ' . $e->getMessage(), 'error');
-            return $this->error('云端不可达，校验失败，请稍后重试');
+            return $this->success('', $this->checkPayload($activation, [
+                'valid'      => false,
+                'rejected'   => false,
+                'pending'    => true,
+                'msg'        => '云端不可达，本次校验未完成，本地激活状态保持不变，稍后会自动重试',
+                'checked_at' => time(),
+            ]));
         }
         if (!is_array($res)) {
-            return $this->error('云端响应异常，校验失败，请稍后重试');
+            return $this->success('', $this->checkPayload($activation, [
+                'valid'      => false,
+                'rejected'   => false,
+                'pending'    => true,
+                'msg'        => '云端响应异常，本次校验未完成，本地激活状态保持不变',
+                'checked_at' => time(),
+            ]));
         }
 
         $valid = (int) ($res['code'] ?? 0) === 200;
-
-        return $this->success('', [
-            'valid'     => $valid,
-            'msg'       => $valid
+        $verdict = [
+            'valid'      => $valid,
+            'rejected'   => !$valid,
+            'pending'    => false,
+            'msg'        => $valid
                 ? '云端校验通过，签名通道可用'
                 : (string) ($res['msg'] ?? '云端拒绝了当前签名'),
-            'domain'    => (string) $activation['domain'],
-            'key_id'    => (string) $activation['key_id'],
-            'issued_at' => $activation['issued_at'] > 0 ? date('Y-m-d H:i:s', (int) $activation['issued_at']) : '',
-        ]);
+            'checked_at' => time(),
+        ];
+        // 只缓存有结论的结果；pending 不缓存，下次进入页面会重试
+        Cache::set($cacheKey, $verdict, 60);
+
+        return $this->success('', $this->checkPayload($activation, $verdict));
+    }
+
+    /**
+     * 组装校验响应：结论 + 本地激活元信息 + 校验时间
+     *
+     * @param array $activation 本地激活态
+     * @param array $verdict    校验结论
+     * @return array
+     */
+    protected function checkPayload(array $activation, array $verdict): array
+    {
+        $checkedAt = (int) ($verdict['checked_at'] ?? 0);
+
+        return [
+            'valid'         => (bool) ($verdict['valid'] ?? false),
+            'rejected'      => (bool) ($verdict['rejected'] ?? false),
+            'pending'       => (bool) ($verdict['pending'] ?? false),
+            'not_activated' => false,
+            'msg'           => (string) ($verdict['msg'] ?? ''),
+            'domain'        => (string) $activation['domain'],
+            'key_id'        => (string) $activation['key_id'],
+            'issued_at'     => $activation['issued_at'] > 0 ? date('Y-m-d H:i:s', (int) $activation['issued_at']) : '',
+            'checked_at'    => $checkedAt,
+            'checked_text'  => $checkedAt > 0 ? date('Y-m-d H:i:s', $checkedAt) : '',
+        ];
     }
 
     /**
