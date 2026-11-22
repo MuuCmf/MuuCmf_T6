@@ -41,9 +41,10 @@ class Articles extends Admin
         $order_field = input('order_field', 'id', 'text');
         $order_type = input('order_type', 'desc', 'text');
         $order = 'sort DESC,' . $order_field . ' ' . $order_type;
-        $fields = '*';
+        // 列表不返回 content 大字段，避免长文 HTML 全量传输拖慢列表
+        $fields = 'id,shopid,title,keywords,description,category_id,cover,status,sort,position,view,f_view,comment,favorites,f_favorites,support,f_support,source,reason,author_id,create_time,update_time';
         // 获取列表
-        $lists = $this->ArticlesModel->getListByPage($map, $order, '*', $rows);
+        $lists = $this->ArticlesModel->getListByPage($map, $order, $fields, $rows);
         $pager = $lists->render();
         $lists = $lists->toArray();
         

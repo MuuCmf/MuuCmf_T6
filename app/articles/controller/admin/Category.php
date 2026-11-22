@@ -111,6 +111,11 @@ class Category extends Admin
             $title = '启用';
         }
         if($status == -1){//删除
+            // 删除前校验子分类，避免子分类因父级被过滤而变成查不到的孤儿数据
+            $child = $this->CategoryModel->whereIn('pid', $ids)->where('status', '<>', -1)->find();
+            if(!empty($child)){
+                return $this->error('请先删除该分类下的子分类');
+            }
             $data['status'] = -1;
             $title = '删除';
         }

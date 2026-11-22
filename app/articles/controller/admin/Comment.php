@@ -33,11 +33,12 @@ class Comment extends Admin
         $keyword = input('keyword', '', 'text');
         $article_id = input('article_id', 0, 'intval');
         $status = input('status', [0, 1, -1, -2]);
+        $rows = input('rows', 20, 'intval');
 
         // 获取查询条件
         $map = $this->CommentLogic->getMap($this->shopid, $keyword, 'articles', 'articles', $article_id, $status);
         // 获取列表
-        $lists = $this->CommentModel->getListByPage($map, 'id DESC', '*', 20);
+        $lists = $this->CommentModel->getListByPage($map, 'id DESC', '*', $rows);
         $pager = $lists->render();
         $lists = $lists->toArray();
 

@@ -979,3 +979,27 @@ INSERT IGNORE INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `
 ('C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D13', '获取授权码', 'C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D04', 0, 'admin/License/fetchCode', 1, 0, '', '云端', 0, '', 'admin'),
 ('C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D14', '导入激活信息', 'C0A17D3E-5F84-4B62-9E1D-3A7C5B2F8D04', 0, 'admin/License/import', 1, 0, '', '云端', 0, '', 'admin');
 
+-- ============================================================
+-- 文章模块（articles）后台菜单重新整理（可重复执行）
+-- 1. 根菜单「文章」改为可见，落地页统一为 articles/index/index
+-- 2. 页面归并为「系统设置 / 内容管理」两组，配置管理置顶，其余排序 10/20/30
+-- 3. 操作权限统一 hide=1，避免出现在侧边栏并生成无效页面路由
+-- 4. 新增「文章审核」权限，对应 articles/admin/articles/verify
+-- 注意：本段会整体替换 module=articles 的菜单，重复执行为幂等操作
+-- ============================================================
+DELETE FROM `muucmf_menu` WHERE `module` = 'articles';
+
+INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
+('1E82B5BE-3CCF-C30D-F604-728174A3281F', '文章', '0', 1, 'articles/admin.index/index', 0, 1, '', '', 0, 'newspaper-o', 'articles'),
+('61DAFD9B-E944-AFC4-1B4D-0130E564D4CE', '文章列表', '1E82B5BE-3CCF-C30D-F604-728174A3281F', 10, 'articles/admin.articles/lists', 0, 1, '', '内容管理', 0, 'sticky-note-o', 'articles'),
+('47827768-3E92-E083-032D-4CF9A630F1C3', '文章状态管理', '61DAFD9B-E944-AFC4-1B4D-0130E564D4CE', 0, 'articles/admin.articles/status', 1, 1, '', '', 0, '', 'articles'),
+('C62E6C5E-778D-FC91-913C-A817EE4D3796', '新增、编辑文章', '61DAFD9B-E944-AFC4-1B4D-0130E564D4CE', 0, 'articles/admin.articles/edit', 1, 1, '', '', 0, '', 'articles'),
+('A7C31E58-4B62-4D91-8F0A-2C5E9B7D1F63', '文章审核', '61DAFD9B-E944-AFC4-1B4D-0130E564D4CE', 0, 'articles/admin.articles/verify', 1, 1, '', '', 0, '', 'articles'),
+('F29D6718-A1CB-861E-438C-62F9635FF98B', '分类列表', '1E82B5BE-3CCF-C30D-F604-728174A3281F', 20, 'articles/admin.category/lists', 0, 1, '', '内容管理', 0, 'th-list', 'articles'),
+('28F002C8-4525-E354-C84D-B21BC9EB2485', '新增、编辑分类', 'F29D6718-A1CB-861E-438C-62F9635FF98B', 0, 'articles/admin.category/edit', 1, 1, '', '', 0, '', 'articles'),
+('627F400F-B92D-741E-5E1A-13DBAA5A8A6D', '分类状态管理', 'F29D6718-A1CB-861E-438C-62F9635FF98B', 0, 'articles/admin.category/status', 1, 1, '', '', 0, '', 'articles'),
+('25D57993-C02A-4588-0517-4836CA407079', '评论列表', '1E82B5BE-3CCF-C30D-F604-728174A3281F', 30, 'articles/admin.comment/lists', 0, 1, '', '内容管理', 0, 'comments-o', 'articles'),
+('0710D9F4-189C-E983-32B5-866235B03B3C', '评论状态管理', '25D57993-C02A-4588-0517-4836CA407079', 0, 'articles/admin.comment/status', 1, 1, '', '', 0, '', 'articles'),
+('4E72609A-8EBA-A6E3-A989-5AE47240D70A', '配置管理', '1E82B5BE-3CCF-C30D-F604-728174A3281F', 1, 'articles/admin.config/index', 0, 1, '', '系统设置', 0, 'cogs', 'articles');
+
+
