@@ -41,8 +41,9 @@ class License extends Admin
     /**
      * 用本地激活态校验云端状态
      *
-     * 重新签一次 authorization.allapp 探测云端是否仍接受当前密钥
+     * 先后调用 authorization/allapp 与 authorization/apps 探测云端是否仍接受当前密钥
      * （云端管理员重置密钥后本地副本即过期，此接口可主动发现该状态）。
+     * allapp 对支持旧版的域名会忽略无效签名，必须再走 apps 强制验签复核。
      * 只返回校验结论与本地激活元信息，不回显密钥。
      *
      * 三种结论必须区分开，避免把「网络抖动」误判成「密钥失效」：
@@ -50,8 +51,8 @@ class License extends Admin
      *   - rejected  云端明确拒绝（密钥已重置 / 授权停用 / 域名不符）
      *   - pending   云端不可达或响应异常，本次未得出结论（本地激活态保持）
      *
-     * 同一份激活密钥 60 秒内复用上次结论（前端每次进页面都会自动校验一次，
-     * 刷新页面时不必重复打云端）。
+     * 同一份激活密钥 60 秒内复用上次结论（首屏自动校验与手动校验都传 force=1，
+     * 只有同一次页面交互内的重复请求才会命中缓存）。
      *
      * @return \think\Response
      */
@@ -74,7 +75,9 @@ class License extends Admin
         // 缓存键含激活态指纹：激活/换密钥后自动换键，不会复用旧判定
         $cacheKey = 'cloud_license_check_' . CloudSignature::fingerprint() . '_' . md5((string) $activation['domain']);
         $cached   = Cache::get($cacheKey);
-        if (is_array($cached) && (int) ($cached['checked_at'] ?? 0) > time() - 60) {
+        // 用户主动点「校验」「刷新状态」时跳过缓存，保证看到的是当前真实结论
+        $force = (int) input('post.force', 0) === 1;
+        if (!$force && is_array($cached) && (int) ($cached['checked_at'] ?? 0) > time() - 60) {
             return $this->success('', $this->checkPayload($activation, $cached));
         }
 
@@ -100,25 +103,104 @@ class License extends Admin
                 'valid'      => false,
                 'rejected'   => false,
                 'pending'    => true,
-                'msg'        => '云端响应异常，本次校验未完成，本地激活状态保持不变',
+                'msg'        => '云端不可达或响应异常，本次校验未完成，本地激活状态保持不变，稍后会自动重试',
                 'checked_at' => time(),
             ]));
         }
 
-        $valid = (int) ($res['code'] ?? 0) === 200;
+        $valid   = (int) ($res['code'] ?? 0) === 200;
+        $message = $valid
+            ? '云端校验通过，签名通道可用'
+            : (string) ($res['msg'] ?? '云端拒绝了当前签名');
+        // authorization/allapp 对「支持旧版」的域名会忽略无效签名并返回 200，
+        // 单凭它会把云端已拒绝的密钥误判为可用，需再用强制验签接口复核
+        if ($valid) {
+            $probe = $this->probeSignature($res);
+            if ($probe !== null) {
+                $valid = $probe['valid'];
+                if (!$valid) {
+                    $message = '密钥校验失败：' . $probe['msg'];
+                }
+            }
+        }
+
         $verdict = [
             'valid'      => $valid,
             'rejected'   => !$valid,
             'pending'    => false,
-            'msg'        => $valid
-                ? '云端校验通过，签名通道可用'
-                : (string) ($res['msg'] ?? '云端拒绝了当前签名'),
+            'msg'        => $message,
             'checked_at' => time(),
         ];
         // 只缓存有结论的结果；pending 不缓存，下次进入页面会重试
         Cache::set($cacheKey, $verdict, 60);
 
         return $this->success('', $this->checkPayload($activation, $verdict));
+    }
+
+    /**
+     * 用强制验签接口复核本地密钥
+     *
+     * authorization/allapp 对 legacy 域名会忽略无效签名直接返回 200，
+     * 不能作为「密钥仍被云端接受」的判据。authorization/apps 只要请求带签名，
+     * 验签失败即返回 code=0（应用级过期只体现在 data 明细，不影响 code），
+     * 因此适合做纯凭证探测。
+     *
+     * @param array $allApp 云端 allapp 响应（用于取已授权应用名）
+     * @return array{valid:bool,msg:string}|null null 表示本次无法得出结论，保留 allapp 结论
+     */
+    protected function probeSignature(array $allApp): ?array
+    {
+        $names = [];
+        foreach ((array) ($allApp['data'] ?? []) as $item) {
+            if (!is_array($item) || !is_array($item['app'] ?? null)) {
+                continue;
+            }
+            $name = (string) ($item['app']['name'] ?? '');
+            if ($name !== '' && preg_match('/^[A-Za-z0-9_-]{1,50}$/', $name)) {
+                $names[$name] = $name;
+                if (count($names) >= 100) {
+                    break;
+                }
+            }
+        }
+        if (empty($names)) {
+            // 无已授权应用可探测，避免把「应用不存在」误判成密钥失效
+            return null;
+        }
+
+        // 云端要求 app_name 为应用清单的 md5，顺序与去重后必须完全一致
+        $listParam = implode(',', array_values($names));
+        $sig = CloudSignature::payload('authorization.apps', md5($listParam));
+        if (empty($sig)) {
+            return null;
+        }
+
+        try {
+            $raw = curl_request(
+                config('cloud.api') . 'authorization/apps',
+                array_merge(['app_names' => $listParam], $sig)
+            );
+            $res = json_decode((string) $raw, true);
+        } catch (\Throwable $e) {
+            trace('cloud license probe exception: ' . $e->getMessage(), 'error');
+            return null;
+        }
+        if (!is_array($res)) {
+            return null;
+        }
+        if ((int) ($res['code'] ?? 0) === 200) {
+            return ['valid' => true, 'msg' => ''];
+        }
+
+        $message = (string) ($res['msg'] ?? '云端拒绝了当前签名');
+        // 限流、参数异常、清单校验失败、重放都不代表密钥被拒绝，保持不结论
+        foreach (['频繁', '参数', '应用清单', '重复'] as $keyword) {
+            if (strpos($message, $keyword) !== false) {
+                return null;
+            }
+        }
+
+        return ['valid' => false, 'msg' => $message];
     }
 
     /**
