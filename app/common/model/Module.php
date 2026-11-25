@@ -425,6 +425,17 @@ class Module extends Base
         }
         $module = $module->toArray();
 
+        // 模块卸载前置校验：业务方在 app\{模块}\service\Uninstall::check() 中返回阻断原因
+        // （非空字符串即阻断）。必须在开启卸载事务前执行，避免表已被清理后无法判断。
+        $check_class = 'app\\' . $module['name'] . '\\service\\Uninstall';
+        if (class_exists($check_class) && method_exists($check_class, 'check')) {
+            $reason = $check_class::check($module);
+            if (!empty($reason)) {
+                $this->error = $reason;
+                return false;
+            }
+        }
+
         Db::startTrans();
         try {
             $this->cleanMenus($module['name']);

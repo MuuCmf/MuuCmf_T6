@@ -7,7 +7,7 @@
 // 已下沉到 app/cloud/config/policy.php，随 cloud 模块一起发布与回滚。
 return [
     //云端api
-    'api' => "https://www.muucmf.cc/cloud/",//云端配置
+    'api' => "https://www.muucmf.com/cloud/",//云端配置
     // 本站点所用框架标识（t6 / t8）。租户端查询版本、下载、上报都带这个值，
     // 历史实现写死 t6，t8 站点会拿不到自己的应用版本
     'frame' => env('cloud.frame', 't6'),

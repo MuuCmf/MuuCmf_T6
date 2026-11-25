@@ -38,18 +38,27 @@ class WechatPayment extends PayService
      */
     public function initConfig($appid)
     {
-        $mchid = config('extend.WX_PAY_MCH_ID');
-        $key = config('extend.WX_PAY_KEY_SECRET');
-        $serial = config('extend.WX_PAY_CERT_SERIAL');
-        $platform_serial = config('extend.WX_PAY_WITHDRAW_PLATFORM_SERIAL');
-        $platform_mode = config('extend.WX_PAY_PLATFORM_MODE', 'cert');
-        $platform_public_key_serial = config('extend.WX_PAY_PLATFORM_PUBLIC_KEY_SERIAL', '');
+        $mchid = trim((string)config('extend.WX_PAY_MCH_ID'));
+        // APIv3 密钥固定 32 位：去掉首尾空白，避免复制粘贴带入空格/换行导致回调解密失败
+        $key = trim((string)config('extend.WX_PAY_KEY_SECRET'));
+        $serial = trim((string)config('extend.WX_PAY_CERT_SERIAL'));
+        $platform_serial = trim((string)config('extend.WX_PAY_WITHDRAW_PLATFORM_SERIAL'));
+        // 平台模式做归一化，避免后台存成 "public_key " / "PUBLIC_KEY" 导致公钥请求头注入失效
+        $raw_platform_mode = (string)config('extend.WX_PAY_PLATFORM_MODE', 'cert');
+        $platform_mode = strtolower(trim($raw_platform_mode));
+        if ($raw_platform_mode !== '' && $raw_platform_mode !== $platform_mode) {
+            Log::write('微信支付配置诊断: 平台模式存在多余空白或大小写差异 raw=' . json_encode($raw_platform_mode));
+        }
+        $platform_public_key_serial = trim((string)config('extend.WX_PAY_PLATFORM_PUBLIC_KEY_SERIAL', ''));
 
         if (empty($mchid)) {
             throw new Exception('请填写商户ID');
         }
         if (empty($key)) {
             throw new Exception('请填写商户密钥');
+        }
+        if (strlen($key) !== self::KEY_LENGTH_BYTE) {
+            throw new Exception('微信商户APIv3密钥长度错误：应为32位，当前' . strlen($key) . '位，请检查是否误填APIv2密钥或带入了空格/换行');
         }
         if (empty($serial)) {
             throw new Exception('请填写商户API证书序列号');
@@ -144,6 +153,29 @@ class WechatPayment extends PayService
             'privateKey' => $merchantPrivateKeyInstance,
             'certs' => $certs,
         ];
+
+        // 公钥模式：所有 v3 请求头携带微信支付公钥ID，微信支付才会改用公钥签名应答
+        // 不携带或携带平台证书序列号时，应答仍按平台证书签名（商户平台“应答使用公钥比例”不会上升）
+        if ($this->config['platform_mode'] === 'public_key' && !empty($publicKeySerial)) {
+            $builderConfig['headers'] = ['Wechatpay-Serial' => $publicKeySerial];
+
+            // 出站/应答诊断：排查“应答使用公钥比例”不上升时，确认请求头已带公钥ID，并查看微信实际用哪个标识签名应答
+            $mchId = $this->config['mch_id'] ?? '';
+            $handler = \GuzzleHttp\HandlerStack::create();
+            $handler->push(\GuzzleHttp\Middleware::mapRequest(function ($request) use ($mchId) {
+                $requestSerial = $request->getHeaderLine('Wechatpay-Serial');
+                Log::write('v3请求诊断: mch_id=' . $mchId . ' ' . $request->getMethod() . ' ' . $request->getUri()->getPath()
+                    . ' wechatpay_serial=' . ($requestSerial !== '' ? $requestSerial : '空'));
+                return $request;
+            }));
+            $handler->push(\GuzzleHttp\Middleware::mapResponse(function ($response) use ($mchId) {
+                $responseSerial = $response->getHeaderLine('Wechatpay-Serial');
+                Log::write('v3应答诊断: mch_id=' . $mchId . ' status=' . $response->getStatusCode()
+                    . ' wechatpay_serial=' . ($responseSerial !== '' ? $responseSerial : '空'));
+                return $response;
+            }));
+            $builderConfig['handler'] = $handler;
+        }
 
         $this->v3Instance = Builder::factory($builderConfig);
 
@@ -752,7 +784,9 @@ class WechatPayment extends PayService
             . ' serial=' . $serial
             . ' bodyLen=' . strlen($body)
             . ' bodyMd5=' . md5($body)
-            . ' platform_mode=' . ($this->config['platform_mode'] ?? 'cert'));
+            . ' platform_mode=' . ($this->config['platform_mode'] ?? 'cert')
+            . ' mch_id=' . ($this->config['mch_id'] ?? '')
+            . ' cfg_public_key_serial=' . ($this->config['platform_public_key_serial'] ?? ''));
 
         try {
             $platformPublicKeyInstance = null;
@@ -988,9 +1022,15 @@ class WechatPayment extends PayService
             return false;
         }
 
+        // APIv3 密钥必须为 32 位，提前校验并给出可定位的错误，避免底层 sodium 抛参数长度异常
+        $key = (string)($this->config['key'] ?? '');
+        if (strlen($key) !== self::KEY_LENGTH_BYTE) {
+            throw new \RuntimeException('APIv3密钥长度错误：应为32位，当前' . strlen($key) . '位，请到后台「支付参数配置」核对微信商户APIv3密钥');
+        }
+
         // ext-sodium (default installed on >= PHP 7.2)
         if (function_exists('\sodium_crypto_aead_aes256gcm_is_available') && \sodium_crypto_aead_aes256gcm_is_available()) {
-            return \sodium_crypto_aead_aes256gcm_decrypt($ciphertext, $associatedData, $nonceStr, $this->config['key']);
+            return \sodium_crypto_aead_aes256gcm_decrypt($ciphertext, $associatedData, $nonceStr, $key);
         }
 
         // openssl (PHP >= 7.1 support AEAD)
@@ -1001,7 +1041,7 @@ class WechatPayment extends PayService
             return \openssl_decrypt(
                 $ctext,
                 'aes-256-gcm',
-                $this->config['key'],
+                $key,
                 \OPENSSL_RAW_DATA,
                 $nonceStr,
                 $authTag,

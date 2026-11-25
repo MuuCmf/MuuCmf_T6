@@ -8,8 +8,11 @@ class Search extends Base
 
     /**
      * 写入数据
+     *
+     * $extra 为可选的业务附加字段，合并进 content JSON（不新增表列，
+     * 存量模块不传时行为不变），用于搜索结果渲染业务徽标等。
      */
-    public function add($shopid, $app, $info_id, $info_type, $title, $description, $cover = '')
+    public function add($shopid, $app, $info_id, $info_type, $title, $description, $cover = '', array $extra = [])
     {
         // 查询是否已写入
         $map = [
@@ -31,6 +34,9 @@ class Search extends Base
             'description' => $description,
             'cover' => $cover
         ];
+        if (!empty($extra)) {
+            $content = array_merge($content, $extra);
+        }
         $content = json_encode($content, JSON_UNESCAPED_UNICODE);
         $data['content'] = $content;
 

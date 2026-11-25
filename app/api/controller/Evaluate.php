@@ -75,6 +75,21 @@ class Evaluate extends Api
         if ($order_data['uid'] != $uid) {
             return $this->error('非法操作，无法评价该订单');
         }
+        // 店铺归属校验：避免把其它店铺的订单拿到当前店铺下评价（评价按 shopid 落库）
+        if (intval($order_data['shopid'] ?? 0) !== intval($this->shopid)) {
+            return $this->error('订单不存在');
+        }
+        // 预约订单必须已完成服务（status=4 待评价 / 5 已完成）才可评价：
+        // 原接口不校验状态，待服务订单评价后会被直接置为 5，跳过结算并释放档期
+        if ((string)($order_data['app'] ?? '') === 'reservation') {
+            if (intval($order_data['paid'] ?? 0) !== 1
+                || !in_array(intval($order_data['status'] ?? 0), [4, 5], true)) {
+                return $this->error('订单尚未完成服务，暂不能评价');
+            }
+            if (in_array(intval($order_data['refund'] ?? 0), [1, 2, 3], true)) {
+                return $this->error('订单售后处理中，暂不能评价');
+            }
+        }
         // 评价对象以订单数据为准（服务端取值），防止攻击者指定任意 type/type_id 刷评价
         $type = $order_data['order_info_type'];
         $type_id = intval($order_data['order_info_id']);
