@@ -62,7 +62,7 @@ class Message extends Base
         $content = (new MessageContent())->find($data['content_id']);
         if (!empty($content)) {
             $data['content']['title'] = $content->title;
-            $data['content']['description'] = $content->description;
+            $data['content']['description'] = $this->renderDescription($content);
             $data['content']['content'] = $content->content;
             $data['content']['link'] = (string)$content->getData('link');
         } else {
@@ -77,6 +77,36 @@ class Message extends Base
         $data['create_time_str'] = time_format($data['create_time']);
         $data['update_time_str'] = time_format($data['update_time']);
         return $data;
+    }
+
+    /**
+     * 渲染消息摘要
+     *
+     * 历史站内信的摘要未渲染占位符，直接用落库变量补齐，
+     * 避免接口继续返回「订单 {{order_no}} 支付成功」。
+     *
+     * @param MessageContent $content
+     * @return string
+     */
+    protected function renderDescription(MessageContent $content): string
+    {
+        $description = (string)$content->description;
+        if (strpos($description, '{{') === false) {
+            return $description;
+        }
+
+        $vars = json_decode((string)$content->getData('variables'), true);
+        if (!is_array($vars)) {
+            $vars = json_decode((string)$content->getData('args'), true);
+        }
+        if (!is_array($vars)) {
+            $vars = [];
+        }
+
+        return (string)preg_replace_callback('/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/', function ($matches) use ($vars) {
+            $value = $vars[strtolower($matches[1])] ?? '';
+            return is_scalar($value) ? (string)$value : '';
+        }, $description);
     }
 
     /**

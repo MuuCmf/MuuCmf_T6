@@ -204,6 +204,10 @@ class TemplateResolver
         $content = $this->renderString($rawContent, $vars, $channelKey, $declared);
 
         $extra = $channel['extra'] ?? [];
+        // 摘要同样是模板内容：必须先渲染，否则站内信列表会直接显示 {{order_no}} 之类的占位符
+        if (isset($extra['description'])) {
+            $extra['description'] = $this->renderDescription((string)$extra['description'], $vars);
+        }
         $link = (string)($extra['link'] ?? '');
         if ($link !== '' && !$this->isValidLink($link)) {
             throw new MessageException('invalid_link', '跳转链接不合法：' . $link);
@@ -278,6 +282,27 @@ class TemplateResolver
         }
 
         return $text;
+    }
+
+    /**
+     * 渲染消息摘要
+     *
+     * 摘要只用于列表展示，缺失变量按空串处理并清理残留占位符，
+     * 不阻断发送；标题/正文的严格校验仍由 renderString 负责。
+     *
+     * @param string $text
+     * @param array  $vars
+     * @return string
+     */
+    protected function renderDescription(string $text, array $vars): string
+    {
+        if ($text === '') {
+            return '';
+        }
+        return (string)preg_replace_callback('/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/', function ($matches) use ($vars) {
+            $value = $vars[strtolower($matches[1])] ?? '';
+            return is_scalar($value) ? strip_tags((string)$value) : '';
+        }, $text);
     }
 
     /**

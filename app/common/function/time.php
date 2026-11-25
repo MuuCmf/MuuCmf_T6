@@ -27,6 +27,13 @@ if (!function_exists('friendly_date')) {
     {
         if (empty($sTime))
             return '';
+        // 兼容历史调用方传入 Y-m-d H:i:s 字符串，避免 PHP 8 对字符串做减法时抛非数字告警
+        if (!is_numeric($sTime)) {
+            $sTime = strtotime((string)$sTime);
+        }
+        $sTime      =   intval($sTime);
+        if ($sTime <= 0)
+            return '';
         //sTime=源时间，cTime=当前时间，dTime=时间差
         $cTime      =   time();
         $dTime      =   $cTime - $sTime;
