@@ -378,14 +378,16 @@
             margin-top: 6px;
 
             .detail {
-                display: -webkit-box;
+                // 用 max-height 做两行截断，而不是 -webkit-line-clamp：
+                // 部分浏览器（Safari/部分 Firefox 版本）在 line-clamp 元素上读取到的
+                // scrollHeight 会被裁剪为可视高度，导致下方 JS 的溢出检测失效，
+                // 从而不显示「展开」按钮、无法查看完整消息。
+                max-height: 44px; // 2 行 × 22px 行高
                 overflow: hidden;
                 font-size: 13px;
                 line-height: 22px;
                 color: var(--msg-text-secondary);
                 word-break: break-word;
-                -webkit-box-orient: vertical;
-                -webkit-line-clamp: 2;
 
                 p {
                     margin: 0;
@@ -435,8 +437,7 @@
 
         &.is-expanded {
             .content-detail .detail {
-                display: block;
-                -webkit-line-clamp: unset;
+                max-height: none;
             }
 
             .content-detail .operate {

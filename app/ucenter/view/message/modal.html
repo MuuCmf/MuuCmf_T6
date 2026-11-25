@@ -165,11 +165,22 @@ $(function () {
     function measureOverflow() {
         $list.find('.message-item').each(function () {
             var $item = $(this);
+            if ($item.hasClass('can-expand')) {
+                return;
+            }
             var el = $item.find('.detail').get(0);
             if (!el || el.clientHeight <= 0) {
                 return;
             }
-            if (el.scrollHeight > el.clientHeight + 2) {
+            // 先记录折叠高度，再临时放开 max-height 读取完整高度：
+            // 避免个别浏览器把 scrollHeight 裁成可视高度，导致永远检测不到溢出
+            var collapsedHeight = el.clientHeight;
+            var prevMaxHeight = el.style.maxHeight;
+            el.style.maxHeight = 'none';
+            var fullHeight = el.scrollHeight;
+            el.style.maxHeight = prevMaxHeight;
+
+            if (fullHeight > collapsedHeight + 2) {
                 $item.addClass('can-expand');
             }
         });
