@@ -53,6 +53,7 @@ class Refund extends Base
             $affected = $this->where('id', intval($exist['id']))
                 ->where('status', $from)
                 ->update([
+                    'type'           => ($amount > 0 && $amount < intval($order['paid_fee'] ?? 0)) ? 2 : 1,
                     'status'         => \app\common\service\aftersale\RefundStatus::PROCESSING,
                     'refund_fee'     => $amount,
                     'refund_to'      => $refundTo,
@@ -79,7 +80,7 @@ class Refund extends Base
             'app'           => (string)($order['app'] ?? ''),
             'shopid'        => intval($order['shopid'] ?? 0),
             'uid'           => intval($order['uid'] ?? 0),
-            'type'          => 1,
+            'type'          => ($amount > 0 && $amount < intval($order['paid_fee'] ?? 0)) ? 2 : 1,
             'status'        => \app\common\service\aftersale\RefundStatus::PROCESSING,
             'order_fee'     => intval($order['paid_fee'] ?? 0),
             'refund_fee'    => $amount,

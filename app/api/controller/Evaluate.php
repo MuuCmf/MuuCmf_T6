@@ -3,6 +3,7 @@
 namespace app\api\controller;
 
 use app\common\controller\Api;
+use app\common\service\evaluate\EvaluateGuardRegistry;
 use app\common\model\Evaluate as EvaluateModel;
 use app\common\logic\Evaluate as EvaluateLogic;
 use app\common\model\Orders as OrdersModel;
@@ -79,16 +80,13 @@ class Evaluate extends Api
         if (intval($order_data['shopid'] ?? 0) !== intval($this->shopid)) {
             return $this->error('订单不存在');
         }
-        // 预约订单必须已完成服务（status=4 待评价 / 5 已完成）才可评价：
-        // 原接口不校验状态，待服务订单评价后会被直接置为 5，跳过结算并释放档期
-        if ((string)($order_data['app'] ?? '') === 'reservation') {
-            if (intval($order_data['paid'] ?? 0) !== 1
-                || !in_array(intval($order_data['status'] ?? 0), [4, 5], true)) {
-                return $this->error('订单尚未完成服务，暂不能评价');
-            }
-            if (in_array(intval($order_data['refund'] ?? 0), [1, 2, 3], true)) {
-                return $this->error('订单售后处理中，暂不能评价');
-            }
+        // 评价准入按应用约定校验（app\{app}\service\EvaluateGuard）：
+        // 评价会把订单直接置为已完成，因此任何模块未接入时都由通用规则兜底，不会跳过校验
+        $guard = EvaluateGuardRegistry::resolve((string)($order_data['app'] ?? ''));
+        try {
+            $guard->validate($order_data);
+        } catch (\Exception $e) {
+            return $this->error($e->getMessage());
         }
         // 评价对象以订单数据为准（服务端取值），防止攻击者指定任意 type/type_id 刷评价
         $type = $order_data['order_info_type'];
@@ -102,11 +100,18 @@ class Evaluate extends Api
         $evaluate_map[] = ['order_no', '=', $order_no];
         $evaluate_map[] = ['shopid', '=', $this->shopid];
         $is_have = $this->EvaluateModel->getDataByMap($evaluate_map);
-        if ($is_have && $is_have['status'] == 1) {
-            if ($is_have['create_time'] != $is_have['update_time']) {
-                return $this->error('您已经评价过了');
+        if ($is_have) {
+            try {
+                $guard->validateSubmit($order_data, $is_have);
+            } catch (\Exception $e) {
+                return $this->error($e->getMessage());
             }
-            $id = $is_have['id'];
+            if (intval($is_have['status'] ?? 0) === 1) {
+                if ($is_have['create_time'] != $is_have['update_time']) {
+                    return $this->error('您已经评价过了');
+                }
+                $id = $is_have['id'];
+            }
         }
         //处理评价图片
         $images = empty($images) ? [] : explode(',', $images);
@@ -127,12 +132,8 @@ class Evaluate extends Api
         ];
         $res = $this->EvaluateModel->edit($data);
         if ($res) {
-            //更改订单评价状态
-            $order_edit_data = [
-                'id' => $order_data['id'],
-                'status' => 5, //已评价
-                'evaluate' => 1
-            ];
+            // 更改订单评价状态（各模块可能追加/撤销字段，如部分核销订单不置为已完成）
+            $order_edit_data = array_merge(['id' => $order_data['id']], $guard->orderUpdate($order_data));
             $this->OrdersModel->edit($order_edit_data);
             return $this->success('提交成功', $res, 'refresh');
         }

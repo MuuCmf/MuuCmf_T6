@@ -22,7 +22,10 @@ class BalanceChannel implements RefundChannelInterface
             throw new \Exception('订单用户信息异常，无法退回余额');
         }
 
-        (new \app\common\model\MemberWallet())->income($shopid, $uid, $amount, true);
+        $income = (new \app\common\model\MemberWallet())->income($shopid, $uid, $amount, true);
+        if (!$income) {
+            throw new \Exception('退款入账失败，钱包不可用或用户状态异常');
+        }
 
         $flowNo = (new \app\common\model\CapitalFlow())->createFlow([
             'shopid'   => $shopid,

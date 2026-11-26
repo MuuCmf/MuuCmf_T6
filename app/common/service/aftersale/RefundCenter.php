@@ -70,8 +70,10 @@ class RefundCenter
             return true;
         }
         if (intval($fresh['refund'] ?? 0) === 4) {
-            // 已退款：幂等返回，并修复「已退款但仍为已支付」的脏状态
-            if (intval($fresh['paid'] ?? 0) === 1) {
+            // 已退款：幂等返回，并修复「已退款但仍为已支付」的脏状态。
+            // 本地生活部分退款会保留 paid=1（已核销份仍是真实收入），不能一律置 0。
+            if (intval($fresh['paid'] ?? 0) === 1
+                && !($app === 'local' && intval($fresh['refund_status'] ?? 0) === 1)) {
                 Db::name('orders')->where('id', $orderId)->where('paid', 1)->update([
                     'paid'        => 0,
                     'update_time' => time(),
@@ -236,6 +238,7 @@ class RefundCenter
                 }
                 // 已同意/已拒绝/已关闭：允许用户重新提交，重置为待审核
                 Db::name('refund')->where('id', intval($exist['id']))->update([
+                    'type'            => ($amount > 0 && $amount < intval($fresh['paid_fee'] ?? 0)) ? 2 : 1,
                     'status'          => RefundStatus::WAIT_AUDIT,
                     'refund_fee'      => $amount,
                     'refund_to'       => $target,
@@ -257,7 +260,7 @@ class RefundCenter
                     'app'          => $app,
                     'shopid'       => intval($fresh['shopid'] ?? 0),
                     'uid'          => intval($fresh['uid'] ?? 0),
-                    'type'         => 1,
+                    'type'         => ($amount > 0 && $amount < intval($fresh['paid_fee'] ?? 0)) ? 2 : 1,
                     'status'       => RefundStatus::WAIT_AUDIT,
                     'order_fee'    => intval($fresh['paid_fee'] ?? 0),
                     'refund_fee'   => $amount,
@@ -483,7 +486,7 @@ class RefundCenter
                 'app'           => $app,
                 'shopid'        => intval($fresh['shopid'] ?? 0),
                 'uid'           => intval($fresh['uid'] ?? 0),
-                'type'          => 1,
+                'type'          => ($amount > 0 && $amount < intval($fresh['paid_fee'] ?? 0)) ? 2 : 1,
                 'status'        => RefundStatus::WAIT_AUDIT,
                 'order_fee'     => intval($fresh['paid_fee'] ?? 0),
                 'refund_fee'    => $amount,
