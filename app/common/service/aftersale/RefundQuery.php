@@ -103,7 +103,9 @@ class RefundQuery
      */
     public static function decorate(array $info, array $order): array
     {
-        $isScore = (string)($order['pay_channel'] ?? '') === 'score';
+        // 与退款策略、自动退款、去向判定及申请通知保持同一口径：channel 或 pay_channel 任一为 score 即积分单
+        $isScore = (string)($order['pay_channel'] ?? '') === 'score'
+            || (string)($order['channel'] ?? '') === 'score';
         $info['refund_fee_unit'] = $isScore ? '积分' : '元';
         if ($isScore) {
             $info['refund_fee'] = (string)intval($info['refund_fee_fen'] ?? 0);
@@ -187,6 +189,11 @@ class RefundQuery
     {
         $status = intval($row['status'] ?? 0);
         $target = intval($row['refund_to'] ?? 0);
+        // 线下退款的实际退款金额落在 gateway_result（无该字段时为 null，不参与展示）
+        $gateway = json_decode((string)($row['gateway_result'] ?? ''), true);
+        $actualFee = is_array($gateway) && array_key_exists('actual_fee', $gateway)
+            ? intval($gateway['actual_fee'])
+            : null;
         return [
             'refund_no'       => (string)($row['refund_no'] ?? ''),
             'order_no'        => (string)($row['order_no'] ?? ''),
@@ -196,6 +203,7 @@ class RefundQuery
             'refund_to_str'   => self::targetText($target),
             'refund_fee'      => number_format(intval($row['refund_fee'] ?? 0) / 100, 2, '.', ''),
             'refund_fee_fen'  => intval($row['refund_fee'] ?? 0),
+            'actual_fee_yuan' => $actualFee === null ? '' : number_format($actualFee / 100, 2, '.', ''),
             'reason'          => (string)($row['reason'] ?? ''),
             'source'          => intval($row['source'] ?? 2),
             'return_company'  => (string)($row['return_company'] ?? ''),

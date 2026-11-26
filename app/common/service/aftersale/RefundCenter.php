@@ -208,6 +208,11 @@ class RefundCenter
             throw new \Exception('该订单不支持在线申请退款，请联系商家处理');
         }
         $items = (array)($params['items'] ?? []);
+        // 现有各应用策略均按整单计价，items 不参与金额与库存/权益回收；
+        // 显式拒绝，避免「标记部分退款、实际按整单打款」的账实不符。
+        if (!empty($items)) {
+            throw new \Exception('暂不支持按商品明细部分退款，请按整单申请');
+        }
         $amount = $policy->refundableAmount($fresh, $items);
         if ($amount < 0) {
             throw new \Exception('退款金额异常');
@@ -755,7 +760,7 @@ class RefundCenter
     }
 
     /**
-     * 用户撤销售后申请（仅待审核）
+     * 用户撤销售后申请（待审核；退货中且尚未寄回时可撤销）
      *
      * @param string $refundNo 退款单号
      * @param int    $uid      当前用户ID
@@ -775,10 +780,14 @@ class RefundCenter
                 throw new \Exception('售后单不存在');
             }
             $from = intval($row['status']);
-            // 待审核、退货中均允许买家撤销：退货中撤销后订单回到正常状态，避免买家被锁死在退货流程里等超时
+            // 待审核允许撤销；退货中仅在买家尚未寄回（无物流单号）时允许撤销，
+            // 否则会出现「货已寄出、售后单关闭、商家无单据可确认收货打款」的钱货两空风险。
             $cancelable = [RefundStatus::WAIT_AUDIT, RefundStatus::RETURNING];
             if (!in_array($from, $cancelable, true)) {
                 throw new \Exception('当前售后状态不可撤销，请联系客服');
+            }
+            if ($from === RefundStatus::RETURNING && trim((string)($row['return_no'] ?? '')) !== '') {
+                throw new \Exception('商品已寄回，请联系商家处理，勿自行撤销退货');
             }
             $now = time();
             $affected = Db::name('refund')
@@ -792,7 +801,10 @@ class RefundCenter
             if ($affected !== 1) {
                 throw new \Exception('售后单状态已变更，请刷新后重试');
             }
-            self::updateOrderRefund($row, 0, [1, 2], $now);
+            $orderAffected = self::updateOrderRefund($row, 0, [1, 2], $now);
+            if (intval($orderAffected) !== 1) {
+                throw new \Exception('订单退款状态已变更，请刷新后重试');
+            }
             RefundLog::write($refundNo, (string)$row['order_no'], $from, RefundStatus::CLOSED, $from === RefundStatus::RETURNING ? '用户撤销退货申请' : '用户撤销售后申请', $remark, 1, $uid);
             Db::commit();
         } catch (\Throwable $e) {
@@ -800,6 +812,7 @@ class RefundCenter
             throw $e;
         }
         Log::info('[售后] 用户撤销售后申请，refund_no=' . $refundNo);
+        self::notifyProgress($refundNo, 'cancel', '售后申请已撤销', $remark);
     }
 
     /**
@@ -832,18 +845,39 @@ class RefundCenter
                 throw new \Exception('当前售后状态无需填写退货物流');
             }
             $now = time();
+            // 允许更正单号，但保留首次寄回时间作为在途缓冲起点，避免反复改单号无限延长超时窗口
+            $isUpdate = trim((string)($row['return_no'] ?? '')) !== '';
+            $returnTime = intval($row['return_time'] ?? 0) > 0 ? intval($row['return_time']) : $now;
             Db::name('refund')->where('id', intval($row['id']))->update([
                 'return_company' => $company,
                 'return_no'      => $logisticNo,
-                'return_time'    => $now,
+                'return_time'    => $returnTime,
                 'update_time'    => $now,
             ]);
-            RefundLog::write($refundNo, (string)$row['order_no'], RefundStatus::RETURNING, RefundStatus::RETURNING, '买家填写退货物流', $company . ' ' . $logisticNo, 1, $uid);
+            RefundLog::write(
+                $refundNo,
+                (string)$row['order_no'],
+                RefundStatus::RETURNING,
+                RefundStatus::RETURNING,
+                $isUpdate ? '买家修改退货物流' : '买家填写退货物流',
+                $company . ' ' . $logisticNo,
+                1,
+                $uid
+            );
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
             throw $e;
         }
+        self::notifyReturnLogisticToAdmin(
+            $refundNo,
+            (string)$row['order_no'],
+            (string)$row['app'],
+            $company,
+            $logisticNo,
+            $returnTime,
+            $now
+        );
         return (array)RefundQuery::latestByOrderNo((string)$row['order_no']);
     }
 
@@ -901,6 +935,35 @@ class RefundCenter
         $waitingReturn = $from === RefundStatus::RETURNING || intval($order['refund'] ?? 0) === 2;
         if ($waitingReturn && !$goodsReceived) {
             throw new \Exception('买家尚未退回商品，请收到商品后再确认退款');
+        }
+
+        // 退款口径变更后（如未发货改为全额退还运费），在途待审核单据仍保存旧金额，
+        // 执行器会做金额复核并拒绝；这里先按最新策略校正单据金额，避免在途售后卡死。
+        if ((string)$row['app'] === 'minishop') {
+            $policy = PolicyRegistry::resolve((string)$row['app']);
+            // 已收到退回商品且选择「全额退款（含运费）」时，按同一口径校正单据金额
+            $policyOrder = $order;
+            if (!empty($options['include_delivery_fee'])) {
+                $policyOrder['refund_include_delivery_fee'] = 1;
+            }
+            $currentAmount = $policy->refundableAmount($policyOrder);
+            if ($currentAmount !== intval($row['refund_fee'])) {
+                Db::name('refund')->where('id', intval($row['id']))->update([
+                    'refund_fee'  => $currentAmount,
+                    'update_time' => time(),
+                ]);
+                RefundLog::write(
+                    $refundNo,
+                    (string)$row['order_no'],
+                    $from,
+                    $from,
+                    '按最新退款口径校正金额',
+                    '原金额 ' . intval($row['refund_fee']) . ' 分，新金额 ' . $currentAmount . ' 分',
+                    2,
+                    self::operatorId($operator)
+                );
+                $row['refund_fee'] = $currentAmount;
+            }
         }
 
         $now = time();
@@ -1125,7 +1188,10 @@ class RefundCenter
             if (intval($affected) !== 1) {
                 throw new \Exception('退款单状态已变更，请刷新后重试');
             }
-            self::updateOrderRefund($row, 0, [1, 2], $now);
+            $orderAffected = self::updateOrderRefund($row, 0, [1, 2], $now);
+            if (intval($orderAffected) !== 1) {
+                throw new \Exception('订单退款状态已变更，请刷新后重试');
+            }
             RefundLog::write($refundNo, (string)$row['order_no'], $from, RefundStatus::REJECTED, '审核拒绝', $remark, 2, self::operatorId($operator));
             Db::commit();
         } catch (\Throwable $e) {
@@ -1245,7 +1311,10 @@ class RefundCenter
                 throw new \Exception('退款单状态已变更，请刷新后重试');
             }
             // 与申请流程串行：单据行锁持有期间订单回退，避免用户重新申请写入的订单状态被旧任务覆盖
-            self::updateOrderRefund($row, 0, [1, 2], $now);
+            $orderAffected = self::updateOrderRefund($row, 0, [1, 2], $now);
+            if (intval($orderAffected) !== 1) {
+                throw new \Exception('订单退款状态已变更，请刷新后重试');
+            }
             RefundLog::write($refundNo, (string)$row['order_no'], $from, RefundStatus::CLOSED, '关闭退款单', $reason, $operatorType, self::operatorId($operator));
             Db::commit();
         } catch (\Throwable $e) {
@@ -1336,6 +1405,41 @@ class RefundCenter
     }
 
     /**
+     * 买家提交/更正退货物流通知（运营侧）
+     */
+    private static function notifyReturnLogisticToAdmin(
+        string $refundNo,
+        string $orderNo,
+        string $app,
+        string $company,
+        string $logisticNo,
+        int $returnTime,
+        int $notifyTime = 0
+    ): void {
+        try {
+            $shopid = intval(Db::name('refund')->where('refund_no', $refundNo)->value('shopid'));
+            MessageCenter::send('order.aftersale_return_logistic_admin', [
+                'type'  => 'template',
+                'value' => [],
+            ], [
+                'order_no'       => $orderNo,
+                'app_name'       => $app,
+                'refund_no'      => $refundNo,
+                'return_company' => $company,
+                'return_no'      => $logisticNo,
+                'return_time'    => $returnTime > 0 ? date('Y-m-d H:i:s', $returnTime) : date('Y-m-d H:i:s'),
+            ], [
+                'shopid'   => $shopid,
+                // 更正单号属于新事件，biz_key 带本次提交时间，避免被消息中心按旧单号幂等吞掉
+                'biz_key'  => 'aftersale_' . $refundNo . '_return_logistic_' . intval($notifyTime ?: $returnTime),
+                'channels' => ['inbox'],
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('[message] aftersale return logistic notify failed: ' . $e->getMessage());
+        }
+    }
+
+    /**
      * 按售后单定位订单并更新退款状态
      *
      * @param array $row    售后单数据
@@ -1350,12 +1454,16 @@ class RefundCenter
         $current = $orderId > 0
             ? Db::name('orders')->where('id', $orderId)->value('refund')
             : Db::name('orders')->where('order_no', (string)$row['order_no'])->value('refund');
-        if ($current === null || !in_array(intval($current), $from, true)) {
+        if ($current === null) {
             return 0;
         }
-        // 已经是目标值：视为成功，避免同秒重复操作时受影响行数为 0 被误判为状态冲突
+        // 已经是目标值：视为成功。关闭/拒绝/撤销的目标值是 0，而 $from 通常为 [1,2]，
+        // 必须先判断幂等成功，否则 order.refund 已被其他流程回置为 0 时会被误判为状态冲突。
         if (intval($current) === $to) {
             return 1;
+        }
+        if (!in_array(intval($current), $from, true)) {
+            return 0;
         }
         $affected = $orderId > 0
             ? Db::name('orders')->where('id', $orderId)->where('refund', 'in', $from)->update(['refund' => $to, 'update_time' => $now])
@@ -1443,7 +1551,19 @@ class RefundCenter
             $returnTime = intval($row['return_time'] ?? 0);
             $graceDays = $returnTime > 0 ? max($days, self::RETURN_IN_TRANSIT_DAYS) : $days;
             $reference = $returnTime > 0 ? $returnTime : intval($row['update_time'] ?? 0);
-            if ($reference > 0 && $reference >= time() - $graceDays * 86400) {
+            $elapsed = $reference > 0 ? time() - $reference : 0;
+            if ($reference > 0 && $elapsed < $graceDays * 86400) {
+                // 关单前 1~2 天提醒买家，避免包裹在途被静默关闭；按天生成 scene，消息中心幂等保证每天最多一条
+                if ($graceDays > 2 && $elapsed >= ($graceDays - 2) * 86400 && $elapsed < ($graceDays - 1) * 86400) {
+                    self::notifyProgress(
+                        (string)$row['refund_no'],
+                        'return_timeout_' . date('Ymd'),
+                        '退货即将超时，请催促商家确认收货',
+                        '如商品已寄回，请联系商家尽快确认；超时未处理售后单将自动关闭'
+                    );
+                    Log::warning('[售后退货超时] 即将关闭，refund_no=' . (string)$row['refund_no']
+                        . '，order_no=' . (string)$row['order_no'] . '，已等待 ' . floor($elapsed / 86400) . ' 天');
+                }
                 continue;
             }
             try {
@@ -1577,10 +1697,14 @@ class RefundCenter
             // 订单已是「退货中」但单据停在「已同意」：按订单意图回置，避免后续被当作可直接打款
             if ($orderRefund === 2) {
                 try {
-                    Db::name('refund')->where('id', intval($row['id']))->where('status', RefundStatus::AGREED)->update([
+                    $affected = Db::name('refund')->where('id', intval($row['id']))->where('status', RefundStatus::AGREED)->update([
                         'status'      => RefundStatus::RETURNING,
                         'update_time' => time(),
                     ]);
+                    // 单据被并发改写时不能记日志/计数，否则任务统计与真实状态不一致
+                    if (intval($affected) !== 1) {
+                        continue;
+                    }
                     RefundLog::write($refundNo, (string)$row['order_no'], RefundStatus::AGREED, RefundStatus::RETURNING, '对账回置退货中', '', 3, 0);
                     $stat['converted']++;
                 } catch (\Throwable $e) {

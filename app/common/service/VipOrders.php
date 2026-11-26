@@ -3,6 +3,7 @@
 namespace app\common\service;
 
 use think\Exception;
+use think\facade\Db;
 use think\facade\Log;
 use app\common\service\message\MessageCenter;
 use app\common\model\Module as ModuleModel;
@@ -215,10 +216,17 @@ class VipOrders extends OrdersLogic
             'paid_time' => time(),
             'status' => 5
         ];
-        //更改自身业务系统订单状态为已支付
-        $this->OrdersModel->edit($data);
-        //后续处理
-        $this->step($order_info);
+        // 订单置为已支付与会员开通必须同事务：卡项被删/分佣异常时整体回滚，
+        // 避免「已付款、status=5、会员未开通」，而支付回调又因 paid=1 不再补执行
+        Db::startTrans();
+        try {
+            $this->OrdersModel->edit($data);
+            $this->step($order_info);
+            Db::commit();
+        } catch (\Throwable $e) {
+            Db::rollback();
+            throw $e;
+        }
         //返回
         $result['order_info'] = $order_info;
 
@@ -232,8 +240,19 @@ class VipOrders extends OrdersLogic
     {
         $shopid = $order_info['shopid'];
         $info_id = $order_info['order_info_id'];
+        $orderNo = (string)($order_info['order_no'] ?? '');
+        // 按订单号幂等：历史脏单补发或回调重入时，已发放过权益的订单不得再次延长有效期
+        if ($orderNo !== '') {
+            $issued = (new VipModel)->where('order_no', $orderNo)->find();
+            if (!empty($issued)) {
+                return $order_info;
+            }
+        }
         // 获取卡项数据
         $vip_card_data = (new VipCardModel)->where('id', $info_id)->find();
+        if (empty($vip_card_data)) {
+            throw new Exception('会员卡项不存在或已删除，无法开通会员');
+        }
         $vip_card_data = $vip_card_data->toArray();
         $app = $vip_card_data['app'];
         $uid = $order_info['uid'];
@@ -254,8 +273,12 @@ class VipOrders extends OrdersLogic
         }else{
             $vip_data_id = 0;
         }
-        //订单内有效期
-        $end_time = $order_info['end_time'];
+        //订单内有效期：补发历史脏单时不得用旧订单快照缩短当前已有的更长有效期
+        $end_time = intval($order_info['end_time'] ?? 0);
+        $currentEndTime = !empty($vip_data) ? intval($vip_data['end_time']) : 0;
+        if ($currentEndTime > 0 && ($end_time === 0 || $currentEndTime > $end_time)) {
+            $end_time = $currentEndTime;
+        }
         //初始化更新数据
         $vip_edit_data = [
             'id' => $vip_data_id,

@@ -303,6 +303,26 @@ class MessageSeed
                 ],
             ],
             [
+                'code'         => 'order.aftersale_return_logistic_admin',
+                'app'          => 'order',
+                'scene'        => 'aftersale_return_logistic_admin',
+                'name'         => '退货物流通知',
+                'description'  => '买家提交或修改退货物流后通知店铺运营，及时确认收到退回商品',
+                'level'        => MessageLevel::TRANSACTION,
+                'variables'    => ['order_no', 'app_name', 'refund_no', 'return_company', 'return_no', 'return_time'],
+                'fallback'     => ['inbox'],
+                'always_inbox' => 1,
+                'frequency'    => null,
+                'targets'      => ['type' => 'uids', 'value' => [1]],
+                'channels'     => [
+                    'inbox' => [
+                        'title'   => '买家已提交退货物流',
+                        'content' => '<p>订单 {{order_no}}（{{app_name}}）的售后单 {{refund_no}} 已更新退货物流。</p><p>物流公司：{{return_company}}</p><p>物流单号：{{return_no}}</p><p>寄回时间：{{return_time}}</p>',
+                        'extra'   => ['type_code' => 'order'],
+                    ],
+                ],
+            ],
+            [
                 'code'         => 'common.groupbuy_success',
                 'app'          => 'common',
                 'scene'        => 'groupbuy_success',

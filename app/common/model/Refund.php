@@ -37,6 +37,8 @@ class Refund extends Base
             $exist = $exist->toArray();
             $from = intval($exist['status']);
             if ($from === \app\common\service\aftersale\RefundStatus::COMPLETED) {
+                // 显式标记已完成，调用方必须只做订单收敛，不得再次调用打款渠道
+                $exist['already_completed'] = true;
                 return $exist;
             }
             // 已拒绝的退款单绝不允许再打款：审核流程可能在读取旧快照后才遇到并发拒绝

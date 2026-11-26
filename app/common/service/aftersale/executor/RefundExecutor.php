@@ -132,13 +132,24 @@ class RefundExecutor
             }
 
             $policy = PolicyRegistry::resolve($app);
-            $policy->validate($fresh, $refund);
+            // 「已收到退回商品 + 全额退款（含运费）」通过订单快照临时标记透传给策略，
+            // 只影响本次金额计算，不写入订单。
+            $policyOrder = $fresh;
+            if (!empty($refund['include_delivery_fee'])) {
+                $policyOrder['refund_include_delivery_fee'] = 1;
+            }
+            $policy->validate($policyOrder, $refund);
 
             $refundTo = intval($refund['refund_to'] ?? 0);
             if (!in_array($refundTo, $policy->allowedTargets($fresh), true)) {
                 throw new \Exception('该订单不支持此退款方式');
             }
-            $amount = $policy->refundableAmount($fresh, (array)($refund['items'] ?? []));
+            // 现有各应用策略均按整单计价，items 不参与金额与库存/权益回收；
+            // 显式拒绝，避免「标记部分退款、实际按整单打款」的账实不符。
+            if (!empty($refund['items'])) {
+                throw new \Exception('暂不支持按商品明细部分退款，请按整单退款');
+            }
+            $amount = $policy->refundableAmount($policyOrder, (array)($refund['items'] ?? []));
             if ($amount < 0) {
                 throw new \Exception('退款金额异常');
             }
@@ -150,9 +161,17 @@ class RefundExecutor
             if (isset($refund['refund_fee']) && intval($refund['refund_fee']) !== $amount) {
                 throw new \Exception('退款金额与应退金额不一致，请刷新后重试');
             }
+            // 线下退款的实退金额仅用于账实核对：不得为负、不得超过应退金额，未传时按应退金额记录
+            if (array_key_exists('actual_fee', $refund)) {
+                $actualFee = intval($refund['actual_fee']);
+                if ($actualFee < 0 || $actualFee > $amount) {
+                    throw new \Exception('实退金额需在 0 到应退金额之间');
+                }
+                $refund['actual_fee'] = $actualFee;
+            }
             // 退款类型按「实退金额 vs 整单可退金额」判定，不能拿实付金额比较：
             // 例如带运费的订单整单退款也会小于实付（运费不退），不能因此误标为部分退款
-            $fullRefundable = max(0, $policy->refundableAmount($fresh));
+            $fullRefundable = max(0, $policy->refundableAmount($policyOrder));
             $refund['refund_type'] = ($amount > 0 && $amount < $fullRefundable) ? 2 : 1;
 
             $refund['refund_no'] = self::buildRefundNo($app, $orderNo);
@@ -165,11 +184,25 @@ class RefundExecutor
                     throw new \Exception('该订单存在待处理的售后申请，请先完成审核');
                 }
             }
-            $channel = $this->resolveChannel($refundTo);
             // 打款前预建退款单：先落库再调用渠道，崩溃后可按单号对账并幂等重试
             $outRefundNo = $refundTo === 1 ? (string)$refund['refund_no'] : null;
-            (new Refund())->createPending((string)$refund['refund_no'], $fresh, $refund, $amount, $refundTo, $outRefundNo);
+            $pending = (new Refund())->createPending((string)$refund['refund_no'], $fresh, $refund, $amount, $refundTo, $outRefundNo);
+            // 退款单已完成但订单未收敛（脏数据/人工改单/历史异常）：只按既有结果收尾，
+            // 绝不能再次调用渠道，否则在渠道单号不支持幂等时会造成重复打款
+            if (!empty($pending['already_completed'])) {
+                $gateway = json_decode((string)($pending['gateway_result'] ?? ''), true) ?: [];
+                $docRefundTo = intval($pending['refund_to'] ?? 0);
+                $channel = $docRefundTo === 0 ? 'balance'
+                    : ($docRefundTo === 2 ? 'offline' : ($docRefundTo === 3 ? 'score' : 'original'));
+                $flowNo = (string)($gateway['flow_no'] ?? ($pending['out_refund_no'] ?? $pending['refund_no']));
+                return $this->convergeCompleted($fresh, [
+                    'channel' => $channel,
+                    'flow_no' => $flowNo,
+                    'price'   => intval($pending['refund_fee'] ?? 0),
+                ], $refund);
+            }
 
+            $channel = $this->resolveChannel($refundTo);
             // 事务外：外部网关调用，避免长事务占用数据库连接
             try {
                 $transferResult = $channel->transfer($fresh, $refund, $amount);
@@ -313,9 +346,9 @@ class RefundExecutor
     {
         $orderNo = (string)($order['order_no'] ?? '');
         $flowNo = (string)($completed['flow_no'] ?? '');
-        $refundTo = (string)($completed['channel'] ?? '') === 'balance'
-            ? 0
-            : ((string)($completed['channel'] ?? '') === 'score' ? 3 : 1);
+        $completedChannel = (string)($completed['channel'] ?? '');
+        $refundTo = $completedChannel === 'balance' ? 0
+            : ($completedChannel === 'offline' ? 2 : ($completedChannel === 'score' ? 3 : 1));
         $refundResultJson = json_encode([
             'channel' => (string)($completed['channel'] ?? ''),
             'flow_no' => $flowNo,

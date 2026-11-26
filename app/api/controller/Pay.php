@@ -489,15 +489,22 @@ class Pay extends Api
             }
         }
         if ($order_info['paid'] == 1) {
-            if (in_array($this->params['channel'], ['weixin_mp', 'weixin_h5', 'weixin_work', 'h5', 'pc', 'app_android', 'app_ios', 'app_harmony'])) {
-                return $this->payXmlMsg('SUCCESS', '订单支付完成');
+            // 历史脏单自愈：VIP 卡订单已付款但会员权益未发放时，不能按已支付直接返回成功，
+            // 否则网关不再重试，用户既拿不到会员也无法走售后退款。按订单号补发（step 内幂等）。
+            $vipNeedsRepair = (string)($order_info['order_info_type'] ?? '') === 'vipcard'
+                && empty((new \app\common\model\Vip())->where('order_no', (string)$order_no)->find());
+            if (!$vipNeedsRepair) {
+                if (in_array($this->params['channel'], ['weixin_mp', 'weixin_h5', 'weixin_work', 'h5', 'pc', 'app_android', 'app_ios', 'app_harmony'])) {
+                    return $this->payXmlMsg('SUCCESS', '订单支付完成');
+                }
+                if ($this->params['channel'] == 'douyin_mp') {
+                    return DouyinMiniProgramServer::returnMsg(0, 'success');
+                }
+                if ($this->params['channel'] == 'baidu_mp') {
+                    return BaiduMiniProgramServer::returnMsg(0, 'success');
+                }
             }
-            if ($this->params['channel'] == 'douyin_mp') {
-                return DouyinMiniProgramServer::returnMsg(0, 'success');
-            }
-            if ($this->params['channel'] == 'baidu_mp') {
-                return BaiduMiniProgramServer::returnMsg(0, 'success');
-            }
+            Log::write('[pay-notify] VIP 订单已支付但会员权益未发放，尝试补发 order_no=' . $order_no);
         }
 
         // 各应用后续业务逻辑
