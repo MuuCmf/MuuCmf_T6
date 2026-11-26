@@ -22,7 +22,9 @@ class BalanceChannel implements RefundChannelInterface
             throw new \Exception('订单用户信息异常，无法退回余额');
         }
 
-        $income = (new \app\common\model\MemberWallet())->income($shopid, $uid, $amount, true);
+        // 退款只增加可用余额，不计入会员「总收益」：否则退款一次总收益就虚增一次，
+        // 与论坛退款等既有口径（income(..., false)）保持一致。
+        $income = (new \app\common\model\MemberWallet())->income($shopid, $uid, $amount, false);
         if (!$income) {
             throw new \Exception('退款入账失败，钱包不可用或用户状态异常');
         }

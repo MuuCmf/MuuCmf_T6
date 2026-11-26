@@ -150,6 +150,10 @@ class RefundExecutor
             if (isset($refund['refund_fee']) && intval($refund['refund_fee']) !== $amount) {
                 throw new \Exception('退款金额与应退金额不一致，请刷新后重试');
             }
+            // 退款类型按「实退金额 vs 整单可退金额」判定，不能拿实付金额比较：
+            // 例如带运费的订单整单退款也会小于实付（运费不退），不能因此误标为部分退款
+            $fullRefundable = max(0, $policy->refundableAmount($fresh));
+            $refund['refund_type'] = ($amount > 0 && $amount < $fullRefundable) ? 2 : 1;
 
             $refund['refund_no'] = self::buildRefundNo($app, $orderNo);
             // 存在待审核/退货中的售后单时禁止直接打款：必须走 RefundCenter::approve 完成审核，

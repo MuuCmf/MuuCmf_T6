@@ -289,7 +289,7 @@ class MessageSeed
                 'name'         => '新售后申请通知',
                 'description'  => '用户提交售后申请后通知店铺运营',
                 'level'        => MessageLevel::TRANSACTION,
-                'variables'    => ['order_no', 'app_name', 'refund_fee', 'apply_time'],
+                'variables'    => ['order_no', 'app_name', 'refund_fee', 'refund_fee_unit', 'apply_time'],
                 'fallback'     => ['inbox'],
                 'always_inbox' => 1,
                 'frequency'    => null,
@@ -297,7 +297,7 @@ class MessageSeed
                 'channels'     => [
                     'inbox' => [
                         'title'   => '有新的售后申请',
-                        'content' => '<p>订单 {{order_no}}（{{app_name}}）提交售后申请，金额 {{refund_fee}} 元。</p><p>申请时间：{{apply_time}}</p>',
+                        'content' => '<p>订单 {{order_no}}（{{app_name}}）提交售后申请，金额 {{refund_fee}}{{refund_fee_unit}}。</p><p>申请时间：{{apply_time}}</p>',
                         'extra'   => ['type_code' => 'order'],
                     ],
                 ],
@@ -382,6 +382,29 @@ class MessageSeed
                             'targets'     => json_encode($definition['targets'], JSON_UNESCAPED_UNICODE),
                             'update_time' => time(),
                         ]);
+                }
+                // 售后申请通知：旧默认文案把「元」写死，积分订单会显示错误单位。
+                // 仅在正文仍是旧默认（未被后台修改）时，文案与变量声明一起替换，避免渲染时变量未声明。
+                if ($definition['code'] === 'order.aftersale_applied_admin') {
+                    $legacyContent = '<p>订单 {{order_no}}（{{app_name}}）提交售后申请，金额 {{refund_fee}} 元。</p><p>申请时间：{{apply_time}}</p>';
+                    $updated = Db::name('message_template_channel')
+                        ->where('shopid', $shopid)
+                        ->where('template_code', $definition['code'])
+                        ->where('channel', 'inbox')
+                        ->where('content', $legacyContent)
+                        ->update([
+                            'content'     => (string)($definition['channels']['inbox']['content'] ?? ''),
+                            'update_time' => time(),
+                        ]);
+                    if ($updated > 0) {
+                        Db::name('message_template')
+                            ->where('shopid', $shopid)
+                            ->where('code', $definition['code'])
+                            ->update([
+                                'variables'   => json_encode($definition['variables'], JSON_UNESCAPED_UNICODE),
+                                'update_time' => time(),
+                            ]);
+                    }
                 }
                 continue;
             }
