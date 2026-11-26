@@ -66,20 +66,29 @@ class WechatMiniProgram extends Api
 
         $result = MiniProgramServer::user($code);
         if (!isset($result['openid'])) {
-            return $this->error($result['errmsg']);
+            return $this->error($result['errmsg'] ?? '微信登录失败');
         }
-        // 统一走会员授权解析：命中 openid 时回填 unionid、命中 unionid 时归到其它端已注册的会员，
-        // 都未命中才以默认资料建号（静默登录不再要求用户先走授权登录）
-        $data = [
-            'unionid'    => $result['unionid'] ?? '',
-            'openid'     => $result['openid'],
-            'oauth_type' => 'weixin_mp',
-            'nickname'   => '',
-            'avatar'     => '',
-            'sex'        => 0,
-        ];
-        $member = $this->MemberModel->oauth($this->shopid, $data);
-        $user = query_user($member['uid'], ['uid', 'nickname', 'avatar', 'email', 'mobile', 'realname', 'sex', 'score']);
+        // 静默登录只识别已注册会员；未注册不建号、不签发 token，
+        // 由前端引导用户通过 api/WechatMiniProgram/login 手动注册。
+        $scope = ['weixin_h5', 'weixin_mp', 'weixin_app'];
+        $sync = $this->MemberSyncModel->getDataByMap([
+            ['openid', '=', $result['openid']],
+            ['type', 'in', $scope],
+            ['shopid', '=', $this->shopid],
+        ]);
+        if (!$sync && $this->shopid !== 0) {
+            // 兼容 shopid=0 的存量授权记录
+            $sync = $this->MemberSyncModel->getDataByMap([
+                ['openid', '=', $result['openid']],
+                ['type', 'in', $scope],
+                ['shopid', '=', 0],
+            ]);
+        }
+        if (!$sync) {
+            return $this->error('未注册', 'unregistered');
+        }
+
+        $user = query_user($sync['uid'], ['uid', 'nickname', 'avatar', 'email', 'mobile', 'realname', 'sex', 'score']);
         // 仅正常状态（status=1）用户允许静默登录；已删除(-1)/禁用(0)一律拒绝，避免删除后仍自动签发 token
         if (is_array($user) && isset($user['status']) && (int)$user['status'] === 1) {
             $this->MemberModel->updateLogin($user['uid']);
@@ -90,7 +99,7 @@ class WechatMiniProgram extends Api
             ];
             return $this->success('success', $res);
         }
-        return $this->error('error', '用户已禁用或删除');
+        return $this->error('用户已禁用或删除');
     }
 
     /**
@@ -101,7 +110,19 @@ class WechatMiniProgram extends Api
         $params = input('param.');
         $oauth = MiniProgramServer::user($params['code']);
         if (!isset($oauth['openid'])) {
-            return $this->error($oauth['errmsg']);
+            return $this->error($oauth['errmsg'] ?? '微信登录失败');
+        }
+        // 手动注册：用户在弹窗填写的昵称优先落库，校验不通过直接拒绝，避免生成随机昵称
+        $rawNickname = $params['nickname'] ?? '';
+        if (!is_string($rawNickname)) {
+            return $this->error('昵称格式不正确');
+        }
+        $submittedNickname = (string)filter_emoji(trim($rawNickname));
+        if ($rawNickname !== '' && (
+            $submittedNickname === ''
+            || !preg_match('/^(?!_|\s\')[A-Za-z0-9_|\x80-\xff\s\']+$/', $submittedNickname)
+        )) {
+            return $this->error('昵称包含不支持的字符，请重新输入');
         }
         // encryptedData 仅用于补全昵称头像：小程序端已改用 chooseAvatar + 昵称输入，
         // 且 getUserProfile 自基础库 2.27.1 起已回收、可能返回空加密串，
@@ -126,6 +147,10 @@ class WechatMiniProgram extends Api
             $nickname = rand_nickname(config('system.USER_NICKNAME_PREFIX'));
             $avatar = '';
             $sex = 0;
+        }
+        // 手动注册时优先使用用户填写的昵称；老版本客户端未传昵称时保留原有兜底逻辑
+        if ($submittedNickname !== '') {
+            $nickname = $submittedNickname;
         }
         $data = [
             'unionid'   => $oauth['unionid'] ?? '',
