@@ -32,6 +32,11 @@ class Refund
     protected const RETURN_EXPIRE_DAYS = 7;
 
     /**
+     * 「已同意」滞留单保留天数（固定 7 天）：期间自动重试打款/转退货，仍不成功则关闭释放订单
+     */
+    protected const AGREED_EXPIRE_DAYS = 7;
+
+    /**
      * 遗留订单巡检单批上限（只读 dry-run，不写库）
      */
     protected const LEGACY_SCAN_LIMIT = 200;
@@ -50,6 +55,9 @@ class Refund
             // 打款成功但落账失败的单据会停在「打款中」，定期回置为「已同意」恢复后台重试入口
             $minutes = self::RECONCILE_MINUTES;
             $reverted = RefundCenter::reconcileStuck($minutes, 200, $shopid);
+            // 「已同意」滞留单（打款失败后无人重试）自动收敛：重试打款 / 转退货 / 超期关闭，
+            // 否则订单会被售后单一直判为在途，用户无法确认收货、佣金与 ERP 交易成功都不触发
+            $agreed = RefundCenter::reconcileAgreed($minutes, self::AGREED_EXPIRE_DAYS, 200, $shopid);
             // 退货流程兜底：同意退货后长期未收到商品，关闭售后单并释放订单退货状态
             $days = self::RETURN_EXPIRE_DAYS;
             $returnClosed = RefundCenter::closeReturnTimeout($days, 200, $shopid);
@@ -92,7 +100,9 @@ class Refund
             CrontabLog::addLog([
                 'shopid'      => $shopid,
                 'cid'         => $task_id,
-                'description' => 'success，关闭 ' . $closed . ' 单，回置 ' . $reverted . ' 单，关闭退货超时 ' . $returnClosed . ' 单，超时阈值 '
+                'description' => 'success，关闭 ' . $closed . ' 单，回置 ' . $reverted . ' 单，关闭退货超时 ' . $returnClosed . ' 单，'
+                    . '已同意收敛（重试 ' . intval($agreed['retried'] ?? 0) . ' / 转退货 ' . intval($agreed['converted'] ?? 0)
+                    . ' / 关闭 ' . intval($agreed['closed'] ?? 0) . ' / 失败 ' . intval($agreed['failed'] ?? 0) . '），超时阈值 '
                     . $hours . ' 小时/' . $minutes . ' 分钟/' . $days . ' 天；遗留订单巡检 ' . $legacyScanned
                     . ' 单（可补建 ' . $legacyFixable . ' / 待人工 ' . $legacyManual . '）',
             ]);

@@ -245,6 +245,25 @@ class MessageSeed
                 ],
             ],
             [
+                'code'         => 'order.refund_points_success',
+                'app'          => 'order',
+                'scene'        => 'refund_points_success',
+                'name'         => '积分退回通知',
+                'description'  => '积分支付订单退款成功后通知用户（退回积分，不是金额）',
+                'level'        => MessageLevel::TRANSACTION,
+                'variables'    => ['order_no', 'amount'],
+                'fallback'     => ['inbox'],
+                'always_inbox' => 1,
+                'frequency'    => null,
+                'channels'     => [
+                    'inbox' => [
+                        'title'   => '积分已退回',
+                        'content' => '<p>订单 {{order_no}} 的 {{amount}} 积分已退回账户，请注意查收。</p>',
+                        'extra'   => ['type_code' => 'order'],
+                    ],
+                ],
+            ],
+            [
                 'code'         => 'order.aftersale_progress',
                 'app'          => 'order',
                 'scene'        => 'aftersale_progress',

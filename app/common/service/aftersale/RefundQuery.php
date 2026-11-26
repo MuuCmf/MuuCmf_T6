@@ -117,6 +117,20 @@ class RefundQuery
             $info['allowed_targets'] = [];
         }
 
+        // 退货收货地址：仅在「退货中」需要买家寄回时下发；策略未声明该能力或店铺未配置时保持 null
+        $info['return_address'] = null;
+        if (intval($info['status'] ?? 0) === RefundStatus::RETURNING) {
+            try {
+                $policy = PolicyRegistry::resolve((string)($order['app'] ?? ''));
+                if (method_exists($policy, 'returnAddress')) {
+                    $address = $policy->returnAddress($order);
+                    $info['return_address'] = !empty($address['address']) ? $address : null;
+                }
+            } catch (\Throwable $e) {
+                $info['return_address'] = null;
+            }
+        }
+
         return $info;
     }
 

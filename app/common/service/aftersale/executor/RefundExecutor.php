@@ -95,6 +95,13 @@ class RefundExecutor
 
             // 幂等：已退款直接返回既有结果
             if (intval($fresh['refund'] ?? 0) === 4) {
+                // 兼容旧链路仅写 refund=4、未置 paid=0 的脏数据：顺手修正，避免已退款订单仍可发货
+                if (intval($fresh['paid'] ?? 0) === 1) {
+                    Db::name('orders')
+                        ->where('id', intval($fresh['id'] ?? 0))
+                        ->where('refund', 4)
+                        ->update(['paid' => 0, 'update_time' => time()]);
+                }
                 return [
                     'refund_to'     => intval($fresh['refund_to'] ?? 0),
                     'refund_no'     => (string)($fresh['refund_no'] ?? ''),
@@ -109,6 +116,13 @@ class RefundExecutor
             if (isset($refund['require_order_refund'])
                 && intval($fresh['refund'] ?? 0) !== intval($refund['require_order_refund'])) {
                 throw new \Exception('订单退款状态已变更，请刷新后重试');
+            }
+
+            // 打款前复核发货状态：审核期间卖家可能已发货（后台/ERP 并发回调），
+            // 未收到退回商品就直接打款会造成「钱已退、货已发」，这里作为最终护栏
+            if (isset($refund['require_order_max_status'])
+                && intval($fresh['status'] ?? 0) > intval($refund['require_order_max_status'])) {
+                throw new \Exception('订单已发货，请按退货流程确认收到退回商品后再退款');
             }
 
             // 已完成退款流水兜底：旧链路已打款但订单未收敛时直接收尾，避免换新单号再次调用网关
@@ -226,7 +240,7 @@ class RefundExecutor
             }
 
             // 退款到账通知：售后中心是唯一触发点，biz_key 保证同一次退款只通知一次
-            $this->notifyRefundSuccess($fresh, $amount, (string)$refund['refund_no']);
+            $this->notifyRefundSuccess($fresh, $amount, (string)$refund['refund_no'], '', $refundTo);
 
             Log::info('[售后] 退款完成，order_no=' . $orderNo . '，refund_to=' . $refundTo . '，refund_no=' . $finalRefundNo);
 
@@ -295,7 +309,9 @@ class RefundExecutor
     {
         $orderNo = (string)($order['order_no'] ?? '');
         $flowNo = (string)($completed['flow_no'] ?? '');
-        $refundTo = (string)($completed['channel'] ?? '') === 'balance' ? 0 : 1;
+        $refundTo = (string)($completed['channel'] ?? '') === 'balance'
+            ? 0
+            : ((string)($completed['channel'] ?? '') === 'score' ? 3 : 1);
         $refundResultJson = json_encode([
             'channel' => (string)($completed['channel'] ?? ''),
             'flow_no' => $flowNo,
@@ -336,34 +352,38 @@ class RefundExecutor
             throw $e;
         }
 
-        try {
-            Lifecycle::rollback($orderNo, intval($order['shopid'] ?? 0), Lifecycle::MODE_REFUND, true);
-        } catch (\Throwable $e) {
-            Log::warning('[售后] 已完成流水收尾时生命周期回滚失败，order_no=' . $orderNo . '：' . $e->getMessage());
-        }
-        try {
-            $policy->onRefundedAfterTx($order, $refund);
-        } catch (\Throwable $e) {
-            Log::warning('[售后] 已完成流水收尾时事务后钩子失败，order_no=' . $orderNo . '：' . $e->getMessage());
-        }
+        // 仅当本次确实把订单收敛为「已退款」时才执行后续权益冲正与事件广播，
+        // 避免并发/已收敛场景重复回滚营销占用、重复冲正佣金或重复广播退款事件
+        if ($converged) {
+            try {
+                Lifecycle::rollback($orderNo, intval($order['shopid'] ?? 0), Lifecycle::MODE_REFUND, true);
+            } catch (\Throwable $e) {
+                Log::warning('[售后] 已完成流水收尾时生命周期回滚失败，order_no=' . $orderNo . '：' . $e->getMessage());
+            }
+            try {
+                $policy->onRefundedAfterTx($order, $refund);
+            } catch (\Throwable $e) {
+                Log::warning('[售后] 已完成流水收尾时事务后钩子失败，order_no=' . $orderNo . '：' . $e->getMessage());
+            }
 
-        // 按已完成流水收尾同样视为退款完成，统一广播，避免旧链路退款漏发业务事件
-        try {
-            TradeEventDispatcher::refunded($order, [
-                'refund_no'   => $flowNo !== '' ? $flowNo : $businessRefundNo,
-                'refund_fee'  => $amount,
-                'order_no'    => $orderNo,
-                'uid'         => (int)($order['uid'] ?? 0),
-                'refund_time' => time(),
-            ]);
-        } catch (\Throwable $e) {
-            Log::warning('[售后] 已完成流水收尾事件广播失败，order_no=' . $orderNo . '：' . $e->getMessage());
+            // 按已完成流水收尾同样视为退款完成，统一广播，避免旧链路退款漏发业务事件
+            try {
+                TradeEventDispatcher::refunded($order, [
+                    'refund_no'   => $flowNo !== '' ? $flowNo : $businessRefundNo,
+                    'refund_fee'  => $amount,
+                    'order_no'    => $orderNo,
+                    'uid'         => (int)($order['uid'] ?? 0),
+                    'refund_time' => time(),
+                ]);
+            } catch (\Throwable $e) {
+                Log::warning('[售后] 已完成流水收尾事件广播失败，order_no=' . $orderNo . '：' . $e->getMessage());
+            }
         }
 
         // 旧链路已打款但订单未收敛时同样补发到账通知；与 execute() 复用同一发送实现和 biz_key，
         // 因此同一次退款无论由哪条路径收尾，消息中心都只会产生一条到账记录
         if ($converged) {
-            $this->notifyRefundSuccess($order, $amount, $businessRefundNo, '（已完成流水收尾）');
+            $this->notifyRefundSuccess($order, $amount, $businessRefundNo, '（已完成流水收尾）', $refundTo);
         }
 
         Log::info('[售后] 按已完成流水收尾，order_no=' . $orderNo . '，refund_no=' . $flowNo);
@@ -382,20 +402,24 @@ class RefundExecutor
      * 渠道不显式指定，由 order.refund_success 模板与消息中心决定；
      * 异常只记日志，绝不影响已完成的退款。
      */
-    private function notifyRefundSuccess(array $order, int $amount, string $refundNo, string $scene = ''): void
+    private function notifyRefundSuccess(array $order, int $amount, string $refundNo, string $scene = '', int $refundTo = -1): void
     {
         $uid = (int)($order['uid'] ?? 0);
         $orderNo = (string)($order['order_no'] ?? '');
         if ($uid <= 0 || $orderNo === '' || $refundNo === '') {
             return;
         }
+        // 积分支付订单退回的是积分，金额单位与文案必须与「元」区分，否则会出现「1000 积分」写成「￥10.00」
+        $isPoints = $refundTo === 3;
+        $code = $isPoints ? 'order.refund_points_success' : 'order.refund_success';
+        $amountText = $isPoints ? (string)intval($amount) : sprintf('%.2f', $amount / 100);
         try {
-            MessageCenter::send('order.refund_success', [
+            MessageCenter::send($code, [
                 'type'  => 'uids',
                 'value' => [$uid],
             ], [
                 'order_no' => $orderNo,
-                'amount'   => sprintf('%.2f', $amount / 100),
+                'amount'   => $amountText,
             ], [
                 'shopid'  => (int)($order['shopid'] ?? 0),
                 'biz_key' => 'refund_' . $refundNo,

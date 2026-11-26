@@ -385,10 +385,10 @@ if (!function_exists('rand_nickname')) {
         }
 
         if (Db::name('member')->where(['nickname' => $nickname])->find()) {
-            rand_nickname($prefix);
-        } else {
-            return $nickname;
+            return rand_nickname($prefix);
         }
+
+        return $nickname;
     }
 }
 
