@@ -161,11 +161,13 @@ class Orders extends Api
             ['uid', '=', $uid],
         ];
 
-        if ($this->params['status']  == 'all') {
+        if ($this->params['status'] == 'all') {
             $map[] = ['status', 'between', [0, 9999]];
         } else {
+            // 按订单状态筛选时不再排除售后单：用户申请退款后订单 status 不变，
+            // 若按 refund=0 过滤，订单会从「待发货/待收货」等 Tab 凭空消失，只能去「全部」里找。
+            // 售后状态由前端按 refund/refund_str 展示，与订单状态不冲突。
             $map[] = ['status', '=', $status];
-            $map[] = ['refund', '=', 0];
         }
 
         $order_field = input('order_field', 'id', 'text');

@@ -34,9 +34,17 @@ class OriginalChannel implements RefundChannelInterface
         if (empty($config['appid'])) {
             throw new \Exception('支付渠道配置缺失，无法原路退回');
         }
-        $payService = \app\common\facade\channel\Pay::init($config['appid'], $payChannel);
-        if (empty($payService) || empty($payService->server)) {
-            throw new \Exception('支付渠道初始化失败');
+        try {
+            $payService = \app\common\facade\channel\Pay::init($config['appid'], $payChannel);
+        } catch (\Throwable $e) {
+            // 渠道类缺失/配置不支持（如 alipay 映射存在但服务类未实现）：
+            // 资金尚未退出，必须按确定性失败处理，不能被下方 catch(Throwable) 当成
+            // 「结果未知」落入 PROCESSING，再被对账任务反复回置重试而永不收敛。
+            throw new \Exception('支付渠道不支持原路退回：' . $e->getMessage());
+        }
+        if (empty($payService) || empty($payService->server)
+            || !method_exists($payService->server, 'refund')) {
+            throw new \Exception('支付渠道未实现退款能力，无法原路退回');
         }
 
         $refundData = [

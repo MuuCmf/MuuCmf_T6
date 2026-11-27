@@ -698,6 +698,11 @@ class RefundCenter
                 'refund_fee'    => $amount,
                 'refund_to'     => $target,
                 'complete_time' => 0,
+                // 重新处理等同重新走一轮审核：清空上一轮的运费方案与网关痕迹，
+                // 否则 refundableAmount 重算为「不含运费」，approve 却沿用旧 include_delivery_fee=1 又算回全额
+                'include_delivery_fee' => 0,
+                'gateway_result'       => null,
+                'out_refund_no'        => '',
                 // 重新处理等同重新走一轮审核：清空上一轮退货物流，否则用户端不会再出现「填写退货物流」入口
                 'return_company' => '',
                 'return_no'      => '',
@@ -1749,6 +1754,10 @@ class RefundCenter
             // 打款中：先向渠道核实真实状态。成功则直接收敛；仍在处理则跳过回置，
             // 避免把已受理的在途退款重新开放给后台重复发起
             if (intval($row['status']) === RefundStatus::PROCESSING) {
+                if (self::hasTerminalGatewayFailure($row)) {
+                    Log::warning('[售后对账] 渠道终态失败单据跳过回置，refund_no=' . (string)$row['refund_no']);
+                    continue;
+                }
                 $gatewayStatus = self::queryGatewayRefundStatus($row, $order);
                 if ($gatewayStatus === 'SUCCESS') {
                     if (self::syncGatewayRefund([
@@ -1762,8 +1771,23 @@ class RefundCenter
                     // 渠道仍在处理：刷新更新时间，避免每轮对账都重复查单
                     Db::name('refund')->where('id', intval($row['id']))->update(['update_time' => time()]);
                     continue;
+                } elseif (in_array($gatewayStatus, ['ABNORMAL', 'CLOSED'], true)) {
+                    // 渠道明确异常/关闭：资金状态已由渠道定论，不能再自动回置重试。
+                    // 收敛到「已关闭」并打终态标记，交给后台「重新处理」人工改走余额/线下。
+                    try {
+                        (new Refund())->markClosed((string)$row['refund_no'], '渠道退款状态 ' . $gatewayStatus);
+                        self::writeTerminalGatewayFailure((string)$row['refund_no'], (string)$gatewayStatus, '对账查单');
+                    } catch (\Throwable $e) {
+                        Log::warning('[售后对账] 渠道终态收敛失败，refund_no=' . (string)$row['refund_no'] . '：' . $e->getMessage());
+                    }
+                    Log::warning('[售后对账] 渠道明确 ' . $gatewayStatus . '，停止自动重试并转人工，refund_no=' . (string)$row['refund_no']);
+                    continue;
                 }
-                // NOT_FOUND / ABNORMAL / CLOSED / 查询失败：走原有回置，恢复后台重试入口
+                // NOT_FOUND / 查询失败：走原有回置，恢复后台重试入口
+            } elseif (self::hasTerminalGatewayFailure($row)) {
+                // 已关闭且渠道曾明确异常/关闭：不得回置复活，否则 reconcileAgreed 会再次打款形成死循环
+                Log::warning('[售后对账] 渠道终态失败单据跳过自动回置，refund_no=' . (string)$row['refund_no']);
+                continue;
             }
             // 按订单侧意图回置：仍在等待退货的单据必须回到「退货中」，否则会被 approve 当作可直接打款
             $to = $orderRefund === 2 ? RefundStatus::RETURNING : RefundStatus::AGREED;
@@ -2237,6 +2261,40 @@ class RefundCenter
     }
 
     /**
+     * 写入渠道终态失败标记：ABNORMAL/CLOSED 已由渠道定论，禁止对账任务自动回置重试
+     *
+     * 与「本地落账失败导致关闭」区分开：后者由 reconcileStuck 回置后重试是安全的；
+     * 前者重试不会改变渠道结论，只会让订单长期卡在售后流程。
+     */
+    private static function writeTerminalGatewayFailure(string $refundNo, string $status, string $source): void
+    {
+        $row = Db::name('refund')->where('refund_no', $refundNo)->find();
+        $gateway = json_decode((string)($row['gateway_result'] ?? ''), true);
+        if (!is_array($gateway)) {
+            $gateway = [];
+        }
+        $gateway['terminal_failure']  = true;
+        $gateway['refund_status']     = strtoupper($status);
+        $gateway['failure_source']    = $source;
+        $gateway['terminal_failure_at'] = time();
+        Db::name('refund')->where('refund_no', $refundNo)->update([
+            'gateway_result' => json_encode($gateway, JSON_UNESCAPED_UNICODE),
+            'update_time'    => time(),
+        ]);
+        RefundLog::write($refundNo, (string)($row['order_no'] ?? ''), RefundStatus::CLOSED, RefundStatus::CLOSED,
+            '渠道终态失败，转人工处理', $status . '（' . $source . '）', 3, 0);
+    }
+
+    /**
+     * 售后单是否已被渠道判定为终态失败（ABNORMAL/CLOSED）
+     */
+    private static function hasTerminalGatewayFailure(array $row): bool
+    {
+        $gateway = json_decode((string)($row['gateway_result'] ?? ''), true);
+        return is_array($gateway) && !empty($gateway['terminal_failure']);
+    }
+
+    /**
      * 是否为唯一键冲突（并发重复提交时由数据库唯一索引抛出）
      */
     private static function isDuplicateKey(\Throwable $e): bool
@@ -2298,11 +2356,14 @@ class RefundCenter
         }
 
         if (in_array($refundStatus, ['ABNORMAL', 'CLOSED'], true)) {
-            // 渠道退款失败：单据置关闭，释放「打款中」；订单仍在售后流程，可改走余额/线下或重试
+            // 渠道退款异常/关闭：单据置关闭，释放「打款中」，订单仍在售后流程，
+            // 由后台「重新处理」人工改走余额/线下。必须打终态标记，否则 reconcileStuck
+            // 会在 30 分钟后无条件回置，reconcileAgreed 再自动重试，形成永不收敛的死循环。
             if (intval($row['status']) === RefundStatus::PROCESSING) {
                 (new Refund())->markClosed($refundNo, '渠道退款状态 ' . $refundStatus);
             }
-            Log::warning('[售后通知] 渠道退款失败，refund_no=' . $refundNo . '，status=' . $refundStatus);
+            self::writeTerminalGatewayFailure($refundNo, $refundStatus, '异步通知');
+            Log::warning('[售后通知] 渠道退款失败，停止自动重试并转人工，refund_no=' . $refundNo . '，status=' . $refundStatus);
             return true;
         }
         if ($refundStatus !== 'SUCCESS') {
@@ -2353,9 +2414,6 @@ class RefundCenter
 
         $status = intval($order['status'] ?? 0);
         $needReturn = method_exists($policy, 'needsReturn') ? (bool)$policy->needsReturn($order) : true;
-        $goodsReceived = method_exists($policy, 'requiresGoodsReceived')
-            ? (bool)$policy->requiresGoodsReceived($order)
-            : false;
         $params = [
             'app'                  => (string)$row['app'],
             'refund_to'            => intval($row['refund_to']),
@@ -2365,9 +2423,12 @@ class RefundCenter
             // 避免订单状态在途变化后（如虚拟商品已发货）被用户申请规则误拦
             'source'               => 2,
             'force'                => true,
-            'goods_received'       => $goodsReceived,
-            // 与后台/审核口径一致：未发货直退、无需退货或已收到退回商品时回补库存
-            'restore_stock'        => $status === 2 || $goodsReceived || !$needReturn,
+            // 系统通知不能代替商家确认「已收到退回商品」：
+            // requiresGoodsReceived() 返回的是「是否需要确认收货」，此前被误当成 goods_received=true，
+            // 会让已发货实物订单在 SUCCESS 通知收敛时自动回补库存（货未退回却虚增可售）。
+            // 这里不传 goods_received，由策略 onRefundedInTx() 的钱货分离护栏兜底。
+            // 库存回补仅保留「未发货（货未发出）」与「无需退货（虚拟商品）」两种确定场景。
+            'restore_stock'        => $status === 2 || !$needReturn,
             'require_order_refund' => intval($order['refund']),
         ];
 
