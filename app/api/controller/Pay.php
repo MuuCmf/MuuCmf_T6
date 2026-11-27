@@ -400,6 +400,20 @@ class Pay extends Api
                 // 解密回调数据
                 $notify = $PayService->server->decryptNotify($notify_data);
 
+                // 退款结果通知：resource 含 out_refund_no / refund_status，与支付通知区分，
+                // 交由售后中心按售后单收敛，不能落进支付单号处理分支
+                if (!empty($notify['out_refund_no']) || !empty($notify['refund_status'])) {
+                    $ok = false;
+                    try {
+                        $ok = RefundCenter::syncGatewayRefund($notify);
+                    } catch (\Throwable $e) {
+                        Log::error('[支付回调] 退款结果同步失败：' . $e->getMessage());
+                    }
+                    // 处理失败返回非 200，让微信按其退避策略重试，降低通知丢失导致的漏收敛
+                    http_response_code($ok ? 200 : 500);
+                    exit();
+                }
+
                 // 返回商户订单号
                 $order_no = $PayService->server->notify($notify);
                 if (!$order_no) {

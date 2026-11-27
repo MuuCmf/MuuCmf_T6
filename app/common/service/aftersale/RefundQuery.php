@@ -111,13 +111,7 @@ class RefundQuery
             $info['refund_fee'] = (string)intval($info['refund_fee_fen'] ?? 0);
         }
 
-        try {
-            $policy = PolicyRegistry::resolve((string)($order['app'] ?? ''));
-            $info['allowed_targets'] = array_values(array_map('intval', (array)$policy->allowedTargets($order)));
-        } catch (\Throwable $e) {
-            // 策略未接入时仅展示，不给出去向选项
-            $info['allowed_targets'] = [];
-        }
+        $info['allowed_targets'] = self::allowedTargets($order);
 
         // 退货收货地址：仅在「退货中」需要买家寄回时下发；策略未声明该能力或店铺未配置时保持 null
         $info['return_address'] = null;
@@ -134,6 +128,22 @@ class RefundQuery
         }
 
         return $info;
+    }
+
+    /**
+     * 按订单策略解析可用退款去向（供无售后单的后台直退也使用同一口径）
+     *
+     * @param array $order 订单数据
+     * @return int[] 策略未接入或解析失败时返回空数组，避免前端自行猜测
+     */
+    public static function allowedTargets(array $order): array
+    {
+        try {
+            $policy = PolicyRegistry::resolve((string)($order['app'] ?? ''));
+            return array_values(array_map('intval', (array)$policy->allowedTargets($order)));
+        } catch (\Throwable $e) {
+            return [];
+        }
     }
 
     /**
@@ -201,13 +211,15 @@ class RefundQuery
             'status_str'      => self::statusText($status),
             'refund_to'       => $target,
             'refund_to_str'   => self::targetText($target),
-            'refund_fee'      => number_format(intval($row['refund_fee'] ?? 0) / 100, 2, '.', ''),
-            'refund_fee_fen'  => intval($row['refund_fee'] ?? 0),
-            'actual_fee_yuan' => $actualFee === null ? '' : number_format($actualFee / 100, 2, '.', ''),
+            'refund_fee'           => number_format(intval($row['refund_fee'] ?? 0) / 100, 2, '.', ''),
+            'refund_fee_fen'       => intval($row['refund_fee'] ?? 0),
+            'include_delivery_fee' => intval($row['include_delivery_fee'] ?? 0) === 1 ? 1 : 0,
+            'actual_fee_yuan'      => $actualFee === null ? '' : number_format($actualFee / 100, 2, '.', ''),
             'reason'          => (string)($row['reason'] ?? ''),
             'source'          => intval($row['source'] ?? 2),
             'return_company'  => (string)($row['return_company'] ?? ''),
             'return_no'       => (string)($row['return_no'] ?? ''),
+            'return_time'     => intval($row['return_time'] ?? 0),
             'return_time_str' => !empty($row['return_time']) ? date('Y-m-d H:i:s', intval($row['return_time'])) : '',
             'create_time_str' => !empty($row['create_time']) ? date('Y-m-d H:i:s', intval($row['create_time'])) : '',
             'update_time_str' => !empty($row['update_time']) ? date('Y-m-d H:i:s', intval($row['update_time'])) : '',

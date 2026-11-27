@@ -1616,6 +1616,7 @@ CREATE TABLE IF NOT EXISTS `muucmf_refund` (
   `status` tinyint(2) NOT NULL DEFAULT '0' COMMENT '0待审核 1已同意 2已拒绝 3打款中 4已完成 5已关闭 6退货中',
   `order_fee` int(11) NOT NULL DEFAULT '0' COMMENT '订单实付金额',
   `refund_fee` int(11) NOT NULL DEFAULT '0' COMMENT '本次退款金额',
+  `include_delivery_fee` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否全额退款含运费：0否 1是',
   `refund_to` tinyint(2) NOT NULL DEFAULT '0' COMMENT '0退余额 1原路退回 2线下退款 3退积分',
   `reason` varchar(255) NOT NULL DEFAULT '' COMMENT '退款原因/备注',
   `source` tinyint(2) NOT NULL DEFAULT '2' COMMENT '1用户申请 2后台手动 3自动退款',

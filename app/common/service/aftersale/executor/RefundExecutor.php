@@ -27,6 +27,13 @@ use app\common\service\trade\TradeEventDispatcher;
 class RefundExecutor
 {
     /**
+     * 渠道解析器覆盖（仅供测试注入假网关；生产保持 null，按退款去向使用真实渠道）
+     *
+     * @var callable|null function(int $refundTo): ?RefundChannelInterface
+     */
+    public static $channelResolver = null;
+
+    /**
      * 订单级退款锁名（执行器与后台退款入口共用，保证同一订单退款串行）
      */
     public static function orderLockName(string $orderNo): string
@@ -132,10 +139,10 @@ class RefundExecutor
             }
 
             $policy = PolicyRegistry::resolve($app);
-            // 「已收到退回商品 + 全额退款（含运费）」通过订单快照临时标记透传给策略，
-            // 只影响本次金额计算，不写入订单。
+            // 「已收到退回商品 + 全额退款（含运费）」已持久化到售后单，
+            // 执行器只读取售后单字段，避免对账重试丢失该决策。
             $policyOrder = $fresh;
-            if (!empty($refund['include_delivery_fee'])) {
+            if (intval($refund['include_delivery_fee'] ?? 0) === 1) {
                 $policyOrder['refund_include_delivery_fee'] = 1;
             }
             $policy->validate($policyOrder, $refund);
@@ -215,8 +222,20 @@ class RefundExecutor
                 throw $e;
             }
 
+            // 渠道已受理但资金未到账（微信退款 PROCESSING）：绝不能按「已完成」落账，
+            // 否则订单状态、库存、权益会先于真实退款回滚。退款单保持打款中，
+            // 由渠道退款通知或售后对账任务再次收敛。
+            if (strtoupper((string)($transferResult['status'] ?? 'SUCCESS')) === 'PROCESSING') {
+                Log::info('[售后] 渠道已受理退款，等待到账，order_no=' . $orderNo
+                    . '，refund_no=' . (string)$refund['refund_no']);
+                throw new RefundPendingException('退款已受理，等待渠道到账');
+            }
+
             // 事务内：本地落账 + 订单状态 + 权益收回
             $finalRefundNo = (string)$refund['refund_no'];
+            // 退款状态口径：实退金额小于订单实付（如运费不退）记为部分退款，
+            // 否则为已全退。不能复用退款类型——运费不退在业务上仍属整单退款（type=1）
+            $orderRefundStatus = ($amount > 0 && $amount < intval($fresh['paid_fee'] ?? 0)) ? 1 : 3;
             Db::startTrans();
             try {
                 $settleResult = $channel->settle($fresh, $refund, $amount, $transferResult);
@@ -235,7 +254,7 @@ class RefundExecutor
                         'refund_no'     => $finalRefundNo,
                         'refund_result' => $refundResultJson,
                         'refund_fee'    => Db::raw('refund_fee + ' . $amount),
-                        'refund_status' => 3,
+                        'refund_status' => $orderRefundStatus,
                         'paid'          => 0,
                         'update_time'   => time(),
                     ]);
@@ -357,6 +376,8 @@ class RefundExecutor
         $policy = PolicyRegistry::resolve((string)($order['app'] ?? ''));
         $amount = intval($completed['price'] ?? ($order['paid_fee'] ?? 0));
         $businessRefundNo = self::buildRefundNo((string)($order['app'] ?? ''), $orderNo);
+        // 退款状态口径同样按「实退 vs 实付」判定：运费不退属于部分退款
+        $orderRefundStatus = ($amount > 0 && $amount < intval($order['paid_fee'] ?? 0)) ? 1 : 3;
         // 仅当本次确实把订单收敛为「已退款」时才发到账通知，避免 paid=0 等异常状态误发
         $converged = false;
         Db::startTrans();
@@ -371,7 +392,7 @@ class RefundExecutor
                     'refund_no'     => $flowNo,
                     'refund_result' => $refundResultJson,
                     'refund_fee'    => Db::raw('refund_fee + ' . $amount),
-                    'refund_status' => 3,
+                    'refund_status' => $orderRefundStatus,
                     'paid'          => 0,
                     'update_time'   => time(),
                 ]);
@@ -471,6 +492,12 @@ class RefundExecutor
      */
     private function resolveChannel(int $refundTo): RefundChannelInterface
     {
+        if (self::$channelResolver !== null) {
+            $channel = call_user_func(self::$channelResolver, $refundTo);
+            if ($channel instanceof RefundChannelInterface) {
+                return $channel;
+            }
+        }
         switch ($refundTo) {
             case 1:
                 return new OriginalChannel();

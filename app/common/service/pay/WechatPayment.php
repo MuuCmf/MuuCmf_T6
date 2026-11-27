@@ -574,6 +574,10 @@ class WechatPayment extends PayService
         $result = $this->app->refund->byOutTradeNumber($refund_info['order_no'], $refund_info['refund_no'], $refund_info['total_fee'], $refund_info['refund_fee'], [
             'refund_desc' => $refund_info['title']
         ]);
+        // v2 退款申请成功即视为渠道已受理（无异步状态字段），沿用原口径
+        if (is_array($result) && !isset($result['status'])) {
+            $result['status'] = 'SUCCESS';
+        }
         return $result;
     }
 
@@ -595,25 +599,116 @@ class WechatPayment extends PayService
                 ],
                 'reason' => $refund_info['title'] ?? '用户申请退款'
             ];
+            // 退款结果异步通知：不传时使用商户平台默认地址，无法区分渠道/店铺，回调无法验签初始化
+            if (!empty($refund_info['notify_url'])) {
+                $payload['notify_url'] = $refund_info['notify_url'];
+            }
 
             $resp = $instance
                 ->chain('v3/refund/domestic/refunds')
                 ->post(['json' => $payload]);
 
-            $result = json_decode($resp->getBody(), true);
+            $result = json_decode($resp->getBody(), true) ?: [];
 
             if ($resp->getStatusCode() != 200) {
-                throw new Exception($result['message'] ?? '退款申请失败');
+                throw new PayRejectedException($result['message'] ?? '退款申请失败', intval($resp->getStatusCode()));
+            }
+
+            // v3 退款是异步的：status 可能是 SUCCESS / PROCESSING / ABNORMAL / CLOSED。
+            // 只有 SUCCESS 才代表资金已退出，其余状态不能由调用方按「已完成」落账。
+            $status = strtoupper((string)($result['status'] ?? ''));
+            if ($status === 'CLOSED') {
+                // 已关闭：资金未退出，可按确定性失败处理
+                throw new PayRejectedException('渠道退款已关闭：' . $status);
+            }
+            if ($status === 'ABNORMAL') {
+                // 退款异常：可能存在资金冻结/渠道处理中，按结果未知保留对账，避免重复退款
+                throw new Exception('退款结果异常，等待渠道处理：' . $status);
             }
 
             return [
                 'return_code' => 'SUCCESS',
                 'result_code' => 'SUCCESS',
+                // 缺失状态时保守按处理中返回，避免误判为已到账
+                'status' => $status !== '' ? $status : 'PROCESSING',
                 'data' => $result
             ];
 
-        } catch (\Exception $e) {
+        } catch (PayRejectedException $e) {
+            // 网关明确拒绝：抛给调用方按确定性失败处理，允许改走余额/线下
+            throw $e;
+        } catch (\GuzzleHttp\Exception\BadResponseException $e) {
+            // 仅「余额不足 / 单号不存在」这类确定未受理的错误按失败处理；
+            // 其余 4xx（尤其参数/单号冲突）可能对应已受理的在途退款，按结果未知保留对账
+            $response = $e->getResponse();
+            $body = $response ? (string)$response->getBody() : '';
+            $data = json_decode($body, true) ?: [];
+            $statusCode = $response ? intval($response->getStatusCode()) : 0;
+            $code = (string)($data['code'] ?? '');
+            $message = (string)($data['message'] ?? $e->getMessage());
+            $text = ($code !== '' ? $code . '：' : '') . $message;
+            $rejected = $statusCode >= 400 && $statusCode < 500 && $statusCode !== 429
+                && (stripos($code, 'NOT_ENOUGH') !== false
+                    || stripos($code, 'NOT_EXIST') !== false
+                    || stripos($code, 'NOTEXIST') !== false
+                    || stripos($code, 'NOT_FOUND') !== false);
+            if ($rejected) {
+                throw new PayRejectedException('退款失败: ' . $text, $statusCode);
+            }
+            throw new Exception('退款失败: ' . $text);
+        } catch (\Throwable $e) {
             throw new Exception('退款失败: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * @title 退款单号查询退款
+     * @param string $out_refund_no 商户退款单号
+     * @return array{return_code:string,status:string,data?:array}
+     */
+    public function queryRefund($out_refund_no)
+    {
+        if ($this->useV3) {
+            return $this->queryRefundV3($out_refund_no);
+        }
+        // v2 无退款查询接口，交由本地对账回置
+        return ['return_code' => 'FAIL', 'status' => '', 'errMsg' => 'v2 不支持退款查询'];
+    }
+
+    /**
+     * v3 退款单号查询退款
+     *
+     * 返回 status：SUCCESS / PROCESSING / ABNORMAL / CLOSED / NOT_FOUND，
+     * 查询失败抛异常，由调用方决定继续等待还是回置重试。
+     */
+    protected function queryRefundV3($out_refund_no)
+    {
+        try {
+            $instance = $this->getV3Instance();
+            $resp = $instance
+                ->chain('v3/refund/domestic/refunds/' . rawurlencode((string)$out_refund_no))
+                ->get();
+            $data = json_decode($resp->getBody(), true) ?: [];
+            return [
+                'return_code' => 'SUCCESS',
+                'status'      => strtoupper((string)($data['status'] ?? '')),
+                'data'        => $data,
+            ];
+        } catch (\GuzzleHttp\Exception\BadResponseException $e) {
+            $response = $e->getResponse();
+            $body = $response ? (string)$response->getBody() : '';
+            $data = json_decode($body, true) ?: [];
+            $code = (string)($data['code'] ?? '');
+            $statusCode = $response ? intval($response->getStatusCode()) : 0;
+            if ($statusCode === 404
+                || stripos($code, 'NOT_EXIST') !== false
+                || stripos($code, 'NOTEXIST') !== false
+                || stripos($code, 'NOT_FOUND') !== false) {
+                return ['return_code' => 'SUCCESS', 'status' => 'NOT_FOUND', 'data' => $data];
+            }
+            throw new Exception('退款查询失败: ' . ($code !== '' ? $code . '：' : '') . ($data['message'] ?? $e->getMessage()));
+        } catch (\Throwable $e) {
+            throw new Exception('退款查询失败: ' . $e->getMessage());
         }
     }
 

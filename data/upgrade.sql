@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS `muucmf_refund` (
   `status` tinyint(2) NOT NULL DEFAULT '0' COMMENT '0待审核 1已同意 2已拒绝 3打款中 4已完成 5已关闭 6退货中',
   `order_fee` int(11) NOT NULL DEFAULT '0' COMMENT '订单实付金额',
   `refund_fee` int(11) NOT NULL DEFAULT '0' COMMENT '本次退款金额',
+  `include_delivery_fee` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否全额退款含运费：0否 1是',
   `refund_to` tinyint(2) NOT NULL DEFAULT '0' COMMENT '0退余额 1原路退回 2线下退款 3退积分',
   `reason` varchar(255) NOT NULL DEFAULT '' COMMENT '退款原因/备注',
   `source` tinyint(2) NOT NULL DEFAULT '2' COMMENT '1用户申请 2后台手动 3自动退款',
@@ -180,6 +181,16 @@ SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_refund' AND COLUMN_NAME = 'return_time');
 SET @sql := IF(@col = 0,
   'ALTER TABLE `muucmf_refund` ADD COLUMN `return_time` int(11) NOT NULL DEFAULT ''0'' COMMENT ''退货物流填写时间'' AFTER `return_no`',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- ============================================================
+-- 售后单持久化「全额退款含运费」决策，避免对账重试时按默认口径重算
+-- ============================================================
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_refund' AND COLUMN_NAME = 'include_delivery_fee');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_refund` ADD COLUMN `include_delivery_fee` tinyint(1) NOT NULL DEFAULT ''0'' COMMENT ''是否全额退款含运费：0否 1是'' AFTER `refund_fee`',
   'SELECT 1');
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 

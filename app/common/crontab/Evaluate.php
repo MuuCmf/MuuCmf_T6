@@ -5,6 +5,7 @@ namespace app\common\crontab;
 use app\common\model\CrontabLog;
 use app\common\model\Orders as OrdersModel;
 use app\common\model\Evaluate as EvaluateModel;
+use app\common\service\aftersale\RefundStatus;
 use think\Exception;
 use think\facade\Db;
 
@@ -36,6 +37,9 @@ class Evaluate
                 ['paid', '=', 1],
                 ['shopid', '=', $shopid],
                 ['evaluate', '=', 0],
+                // 在途售后（申请中/退货中）不自动评价，否则会把待评价订单置为已完成，
+                // 用户端「申请退款」入口（status<5）随之关闭，商家也无法继续走售后流程
+                ['refund', 'in', [0, -1]],
                 ['update_time', 'between', [0, time() - (7 * 24 * 60 * 60)]],
             ];
             $lists = $this->OrdersModel
@@ -44,6 +48,26 @@ class Evaluate
                 ->limit(100) //并发限制
                 ->select()
                 ->toArray();
+
+            // 兜底按售后单过滤：历史脏数据可能存在 orders.refund 为 0 但售后单仍在途，
+            // 以售后单状态再排一次，避免仅靠订单字段漏判
+            if (!empty($lists)) {
+                $activeNos = Db::name('refund')
+                    ->whereIn('order_no', array_column($lists, 'order_no'))
+                    ->whereIn('status', [
+                        RefundStatus::WAIT_AUDIT,
+                        RefundStatus::AGREED,
+                        RefundStatus::PROCESSING,
+                        RefundStatus::RETURNING,
+                    ])
+                    ->column('order_no');
+                if (!empty($activeNos)) {
+                    $activeNos = array_flip(array_unique($activeNos));
+                    $lists = array_values(array_filter($lists, static function ($item) use ($activeNos) {
+                        return !isset($activeNos[(string)$item['order_no']]);
+                    }));
+                }
+            }
 
             if (!empty($lists)) {
                 //写入评价
