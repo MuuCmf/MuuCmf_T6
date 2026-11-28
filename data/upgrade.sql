@@ -1024,4 +1024,31 @@ INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, 
 ('0710D9F4-189C-E983-32B5-866235B03B3C', '评论状态管理', '25D57993-C02A-4588-0517-4836CA407079', 0, 'articles/admin.comment/status', 1, 1, '', '', 0, '', 'articles'),
 ('4E72609A-8EBA-A6E3-A989-5AE47240D70A', '配置管理', '1E82B5BE-3CCF-C30D-F604-728174A3281F', 1, 'articles/admin.config/index', 0, 1, '', '系统设置', 0, 'cogs', 'articles');
 
+-- ============================================================
+-- 计划任务性能：高频任务所需索引（守卫式，重复执行安全）
+-- 1) orders(refund,id)：售后遗留巡检按 refund 过滤并按主键续扫
+-- 2) vip(status,end_time)：会员到期提醒按会员状态与到期时间区间筛选
+-- 3) crontab_log(cid,create_time)：后台按任务查看执行日志、按时间轮转
+-- ============================================================
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND INDEX_NAME = 'idx_refund_id');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_orders` ADD INDEX `idx_refund_id` (`refund`, `id`)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_vip' AND INDEX_NAME = 'idx_status_end');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_vip` ADD INDEX `idx_status_end` (`status`, `end_time`)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_crontab_log' AND INDEX_NAME = 'idx_cid_time');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_crontab_log` ADD INDEX `idx_cid_time` (`cid`, `create_time`)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
 

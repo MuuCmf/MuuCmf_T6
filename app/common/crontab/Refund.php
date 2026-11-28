@@ -2,6 +2,7 @@
 
 namespace app\common\crontab;
 
+use think\facade\Cache;
 use think\facade\Log;
 use app\common\model\CrontabLog;
 use app\common\service\aftersale\RefundCenter;
@@ -67,16 +68,25 @@ class Refund
             $legacyScanned = 0;
             $legacyFixable = 0;
             $legacyManual = 0;
+            // 游标续扫：orders.refund 缺少索引时，单批会从 id=0 起扫全表。
+            // 按店铺记忆扫描位置，逐小时向后推进；到达表尾后归零，重新开始下一轮巡检。
+            $cursorKey = 'MUUCMF_REFUND_LEGACY_SCAN_CURSOR_' . $shopid;
+            $afterId = intval(Cache::get($cursorKey, 0));
             try {
                 $legacy = RefundCenter::reconcileLegacy([
                     'shopid'  => $shopid,
                     'limit'   => self::LEGACY_SCAN_LIMIT,
                     'dry_run' => true,
+                    'after_id' => $afterId,
                 ]);
                 $summary = $legacy['summary'] ?? [];
                 $legacyScanned = intval($summary['scanned'] ?? 0);
                 $legacyFixable = intval($summary['pending_doc'] ?? 0) + intval($summary['completed_doc'] ?? 0);
                 $legacyManual = intval($summary['manual'] ?? 0);
+                // 满批说明后面还有数据：保存本批最后 id 供下次续扫；不满批已到表尾，游标归零
+                $lastId = intval($legacy['last_id'] ?? 0);
+                $hasMore = $legacyScanned >= self::LEGACY_SCAN_LIMIT && $lastId > $afterId;
+                Cache::set($cursorKey, $hasMore ? $lastId : 0, 7 * 86400);
                 if ($legacyFixable > 0 || $legacyManual > 0) {
                     $samples = [];
                     foreach (($legacy['rows'] ?? []) as $row) {

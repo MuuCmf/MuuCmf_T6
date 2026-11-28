@@ -7,8 +7,9 @@ use think\facade\Log;
 use think\facade\Queue;
 use app\common\model\MessageRecord;
 use app\common\model\MessageTask;
+use app\common\queue\MessageRetry as MessageRetryJob;
+use app\common\service\Lock;
 use app\common\service\message\ChannelConfigProvider;
-use app\common\service\message\Dispatcher;
 
 /**
  * 消息重试与补偿（每分钟，多进程安全）
@@ -17,6 +18,9 @@ use app\common\service\message\Dispatcher;
  * 1. delay 到期后重新投递
  * 2. failed 按 1/5/15 分钟退避重试，重试耗尽按兜底链转下一渠道
  * 3. pending/scheduled/running 任务超时未推进 → 重置并重新投递
+ *
+ * 说明：1/2 只做扫描与投递，实际发送由队列任务 app\common\queue\MessageRetry 分批执行，
+ * 避免逐条外部渠道调用阻塞调度器事件循环；3 本身只做队列投递，仍在调度器内执行。
  */
 class MessageRetry
 {
@@ -49,8 +53,6 @@ class MessageRetry
             return true;
         }
 
-        $dispatcher = new Dispatcher();
-
         foreach ($shops as $shopid) {
             $shopid = (int)$shopid;
             if ($shopid < 0) {
@@ -61,8 +63,8 @@ class MessageRetry
             }
 
             try {
-                $this->retryDelayed($dispatcher, $shopid);
-                $this->retryFailed($dispatcher, $shopid);
+                $this->retryDelayed($shopid);
+                $this->retryFailed($shopid);
                 $this->resumeStaleTasks($shopid);
             } catch (\Throwable $e) {
                 Log::error('[message] retry cron failed: ' . $e->getMessage(), ['shopid' => $shopid]);
@@ -77,11 +79,10 @@ class MessageRetry
     /**
      * 顺延到期
      *
-     * @param Dispatcher $dispatcher
-     * @param int        $shopid
+     * @param int $shopid
      * @return void
      */
-    protected function retryDelayed(Dispatcher $dispatcher, int $shopid): void
+    protected function retryDelayed(int $shopid): void
     {
         $now = time();
         $rows = Db::name('message_record')
@@ -95,9 +96,7 @@ class MessageRetry
             ->limit(self::LIMIT)
             ->column('id');
 
-        foreach ($rows as $id) {
-            $dispatcher->retryRecord((int)$id, false);
-        }
+        $this->dispatchRecords($rows, false);
     }
 
     /**
@@ -106,11 +105,10 @@ class MessageRetry
      * 重试次数统一从 ChannelConfigProvider 读取（与发送侧同源，CLI 下可回退读库）；
      * 同一渠道重试耗尽后，再用一次调度触发兜底渠道降级。
      *
-     * @param Dispatcher $dispatcher
-     * @param int        $shopid
+     * @param int $shopid
      * @return void
      */
-    protected function retryFailed(Dispatcher $dispatcher, int $shopid): void
+    protected function retryFailed(int $shopid): void
     {
         $now = time();
         $config = (new ChannelConfigProvider())->get($shopid);
@@ -118,25 +116,24 @@ class MessageRetry
         $intervals = [1 => 60, 2 => 300, 3 => 900];
 
         for ($attempts = 1; $attempts <= $retryMax; $attempts++) {
-            $this->retryByAttempts($dispatcher, $shopid, $attempts, $intervals[$attempts] ?? 900, $now);
+            $this->retryByAttempts($shopid, $attempts, $intervals[$attempts] ?? 900, $now);
         }
 
         // attempts = retry_max + 1：retryRecord 会跳过同渠道重发，直接转兜底渠道
         $degradeAttempts = $retryMax + 1;
-        $this->retryByAttempts($dispatcher, $shopid, $degradeAttempts, $intervals[$degradeAttempts] ?? 900, $now);
+        $this->retryByAttempts($shopid, $degradeAttempts, $intervals[$degradeAttempts] ?? 900, $now);
     }
 
     /**
-     * 按尝试次数取失败记录并重试
+     * 按尝试次数取失败记录并投递重试
      *
-     * @param Dispatcher $dispatcher
-     * @param int        $shopid
-     * @param int        $attempts
-     * @param int        $delay
-     * @param int        $now
+     * @param int $shopid
+     * @param int $attempts
+     * @param int $delay
+     * @param int $now
      * @return void
      */
-    protected function retryByAttempts(Dispatcher $dispatcher, int $shopid, int $attempts, int $delay, int $now): void
+    protected function retryByAttempts(int $shopid, int $attempts, int $delay, int $now): void
     {
         // 服务商限流（provider_rate_limit）按 1 小时退避，其余错误按 1/5/15 分钟退避
         $rows = Db::name('message_record')
@@ -151,8 +148,51 @@ class MessageRetry
             ->limit(self::LIMIT)
             ->column('id');
 
-        foreach ($rows as $id) {
-            $dispatcher->retryRecord((int)$id, true);
+        $this->dispatchRecords($rows, true);
+    }
+
+    /**
+     * 按记录批量投递队列（每 RECORD_BATCH 条一个 job）
+     *
+     * 投递前抢记录级锁，防止上一轮 job 尚未消费时重复投递；
+     * 投递失败的记录立即释放锁，等待下一轮定时任务重试。
+     *
+     * @param array $ids   待重试的 message_record.id
+     * @param bool  $force 失败重试（true） / 顺延到期（false），与 retryRecord 第二参数一致
+     * @return void
+     */
+    protected function dispatchRecords(array $ids, bool $force): void
+    {
+        $dispatch = [];
+        foreach ($ids as $id) {
+            $id = intval($id);
+            if ($id <= 0) {
+                continue;
+            }
+            if (Lock::acquire(MessageRetryJob::RECORD_LOCK_PREFIX . $id, MessageRetryJob::RECORD_LOCK_TTL)) {
+                $dispatch[] = $id;
+            }
+        }
+        if (empty($dispatch)) {
+            return;
+        }
+
+        foreach (array_chunk($dispatch, MessageRetryJob::RECORD_BATCH) as $chunk) {
+            try {
+                $pushed = Queue::push('\app\common\queue\MessageRetry@handle', [
+                    'ids'   => $chunk,
+                    'force' => $force ? 1 : 0,
+                ]);
+                if ($pushed === false) {
+                    throw new \RuntimeException('消息重试任务投递队列失败');
+                }
+            } catch (\Throwable $e) {
+                // 投递失败立即释放本批记录锁，下一轮定时任务可重新投递
+                foreach ($chunk as $id) {
+                    Lock::release(MessageRetryJob::RECORD_LOCK_PREFIX . $id);
+                }
+                Log::error('[message] retry dispatch failed: ' . $e->getMessage());
+            }
         }
     }
 

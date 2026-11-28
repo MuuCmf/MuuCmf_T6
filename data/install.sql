@@ -534,7 +534,6 @@ CREATE TABLE IF NOT EXISTS `muucmf_crontab` (
 --
 
 INSERT INTO `muucmf_crontab` (`id`, `shopid`, `title`, `description`, `execute`, `cycle`, `day`, `hour`, `minute`, `status`, `create_time`, `update_time`) VALUES
-(1, 0, '云小店订单自动确认收货', '订单收货确认用户未处理，系统默认7天后自动处理', 'app\\minishop\\crontab\\Receive', 'minute-n', 1, 1, 1, 1, 1645689347, 1645782464),
 (2, 0, '订单自动评价', '订单收货后用户未评价，系统默认7天后自动好评', 'app\\common\\crontab\\Evaluate', 'minute-n', 1, 1, 1, 1, 1645782483, 1645782483),
 (5, 0, '订单24小时自动取消', '订单下单后24小时内未支付，系统自动取消', 'app\\common\\crontab\\Orders', 'hour-n', 1, 1, 1, 1, 1745882710, 1745882794),
 (6, 0, 'Sitemap自动生成', '汇总框架核心页面与已安装应用页面生成 public/sitemap.xml，并同步 robots.txt 的 Sitemap 声明', 'app\\common\\crontab\\Sitemap', 'day', 0, 3, 30, 1, 1759104000, 1759104000),
@@ -557,7 +556,8 @@ CREATE TABLE IF NOT EXISTS `muucmf_crontab_log` (
   `status` tinyint(2) NOT NULL DEFAULT '0' COMMENT '状态',
   `create_time` int(11) UNSIGNED NOT NULL COMMENT '创建时间',
   `update_time` int(11) UNSIGNED NOT NULL COMMENT '更新时间',
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_cid_time` (`cid`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务执行日志表';
 
 -- --------------------------------------------------------
@@ -1583,7 +1583,8 @@ CREATE TABLE IF NOT EXISTS `muucmf_orders` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `order_no` (`order_no`) USING BTREE,
   KEY `idx_status_paid_create` (`status`, `paid`, `create_time`),
-  KEY `idx_shop_status_paid_create` (`shopid`, `status`, `paid`, `create_time`)
+  KEY `idx_shop_status_paid_create` (`shopid`, `status`, `paid`, `create_time`),
+  KEY `idx_refund_id` (`refund`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单表' ROW_FORMAT=COMPACT;
 
 -- --------------------------------------------------------
@@ -1873,7 +1874,8 @@ CREATE TABLE IF NOT EXISTS `muucmf_vip` (
   `order_no` VARCHAR(128) NOT NULL DEFAULT '' COMMENT '开通时对应订单号',
   `create_time` int(11) UNSIGNED NOT NULL COMMENT '创建时间',
   `update_time` int(11) UNSIGNED NOT NULL COMMENT '更新时间',
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_status_end` (`status`, `end_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='vip会员表' ROW_FORMAT=COMPACT;
 
 -- --------------------------------------------------------
