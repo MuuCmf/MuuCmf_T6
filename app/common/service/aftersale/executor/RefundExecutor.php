@@ -201,7 +201,11 @@ class RefundExecutor
             }
             // 打款前预建退款单：先落库再调用渠道，崩溃后可按单号对账并幂等重试
             $outRefundNo = $refundTo === 1 ? (string)$refund['refund_no'] : null;
-            $pending = (new Refund())->createPending((string)$refund['refund_no'], $fresh, $refund, $amount, $refundTo, $outRefundNo);
+            // 渠道结果通知/查单已确认 SUCCESS：本次只做本地落账，不再调用退款接口。
+            // 该场景复用退款单时不能记为「重新发起打款」，否则时间线会误报重复打款。
+            $gatewayConfirmed = (bool)($refund['gateway_confirmed'] ?? false);
+            $pendingLogAction = $gatewayConfirmed ? '渠道到账同步落账' : '重新发起打款';
+            $pending = (new Refund())->createPending((string)$refund['refund_no'], $fresh, $refund, $amount, $refundTo, $outRefundNo, $pendingLogAction);
             // 退款单已完成但订单未收敛（脏数据/人工改单/历史异常）：只按既有结果收尾，
             // 绝不能再次调用渠道，否则在渠道单号不支持幂等时会造成重复打款
             if (!empty($pending['already_completed'])) {
@@ -221,7 +225,6 @@ class RefundExecutor
             // 渠道退款结果通知/查单已确认 SUCCESS：资金已在渠道侧退出，直接按该结果落账，
             // 不能再调用一次退款接口。虽然微信退款接口对同一 out_refund_no 幂等，
             // 但重复请求仍可能返回 PROCESSING/参数错误，导致「钱已到账、单据永远打款中」。
-            $gatewayConfirmed = (bool)($refund['gateway_confirmed'] ?? false);
             if ($gatewayConfirmed && $refundTo !== 1) {
                 // 仅原路退回允许「渠道已确认」跳过网关调用；余额/线下/积分必须走各自渠道
                 throw new \Exception('该退款方式不支持渠道结果同步落账');
@@ -255,6 +258,15 @@ class RefundExecutor
                 Log::info('[售后] 渠道已受理退款，等待到账，order_no=' . $orderNo
                     . '，refund_no=' . (string)$refund['refund_no']);
                 throw new RefundPendingException('退款已受理，等待渠道到账');
+            }
+
+            // 原路退款已被渠道受理成功：即使随后本地落账失败，也要留下「渠道已出款」标记，
+            // 让审核/对账只重试本地落账，绝不回落余额或重新发起，避免重复打款
+            if ($refundTo === 1) {
+                (new Refund())->markGatewaySuccess(
+                    (string)$refund['refund_no'],
+                    $gatewayConfirmed ? 'gateway_confirmed' : 'channel'
+                );
             }
 
             // 事务内：本地落账 + 订单状态 + 权益收回

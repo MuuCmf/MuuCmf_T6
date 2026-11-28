@@ -221,6 +221,10 @@ class RefundQuery
             'return_no'       => (string)($row['return_no'] ?? ''),
             'return_time'     => intval($row['return_time'] ?? 0),
             'return_time_str' => !empty($row['return_time']) ? date('Y-m-d H:i:s', intval($row['return_time'])) : '',
+            // 退货收货确认与完成时间：后台售后进度条据此判断「收到退货」「退款成功」两步是否已完成
+            'goods_received'    => intval($row['goods_received'] ?? 0),
+            'complete_time'     => intval($row['complete_time'] ?? 0),
+            'complete_time_str' => !empty($row['complete_time']) ? date('Y-m-d H:i:s', intval($row['complete_time'])) : '',
             'create_time_str' => !empty($row['create_time']) ? date('Y-m-d H:i:s', intval($row['create_time'])) : '',
             'update_time_str' => !empty($row['update_time']) ? date('Y-m-d H:i:s', intval($row['update_time'])) : '',
         ];

@@ -27,9 +27,11 @@ class Refund extends Base
      * @param int         $amount      退款金额
      * @param int         $refundTo    退款去向
      * @param string|null $outRefundNo 渠道退款单号（余额/积分/线下为 null）
+     * @param string      $logAction   复用已有退款单时写入时间线的动作文案；
+     *                                 留空按「重新发起打款」，渠道已确认到账的落账应传更准确的文案
      * @return array 退款单数据
      */
-    public function createPending(string $refundNo, array $order, array $refund, int $amount, int $refundTo, ?string $outRefundNo = null): array
+    public function createPending(string $refundNo, array $order, array $refund, int $amount, int $refundTo, ?string $outRefundNo = null, string $logAction = ''): array
     {
         $now = time();
         $exist = $this->where('refund_no', $refundNo)->find();
@@ -51,6 +53,11 @@ class Refund extends Base
             if ($requireStatus > 0 && $from !== $requireStatus) {
                 throw new \Exception('退款单状态已变更，请刷新后重试');
             }
+            // 保留「渠道已确认成功」标记：本地落账重试时不能把「资金已退出」的证据清掉，
+            // 否则审核/对账会把它当成可重新发起的单据而重复打款
+            $existGateway = json_decode((string)($exist['gateway_result'] ?? ''), true);
+            $keepGatewaySuccess = is_array($existGateway)
+                && strtoupper((string)($existGateway['gateway_status'] ?? '')) === 'SUCCESS';
             // 条件更新：状态在被并发改写时不覆盖，直接中止本次打款
             $affected = $this->where('id', intval($exist['id']))
                 ->where('status', $from)
@@ -61,7 +68,7 @@ class Refund extends Base
                     'include_delivery_fee' => intval($refund['include_delivery_fee'] ?? 0) === 1 ? 1 : 0,
                     'refund_to'            => $refundTo,
                     'out_refund_no'        => $outRefundNo ?: null,
-                    'gateway_result' => null,
+                    'gateway_result' => $keepGatewaySuccess ? (string)($exist['gateway_result'] ?? '') : null,
                     'complete_time'  => 0,
                     'update_time'    => $now,
                 ]);
@@ -69,7 +76,9 @@ class Refund extends Base
                 && intval($this->where('id', intval($exist['id']))->value('status')) !== $from) {
                 throw new \Exception('退款单状态已变更，请刷新后重试');
             }
-            RefundLog::write($refundNo, (string)($exist['order_no'] ?? ''), $from, \app\common\service\aftersale\RefundStatus::PROCESSING, '重新发起打款', '');
+            // 复用退款单不等于重新打款：渠道已确认到账时这里只做本地落账重试，
+            // 用调用方下发的文案区分，避免时间线把「落账重试」误显示为「重新发起打款」
+            RefundLog::write($refundNo, (string)($exist['order_no'] ?? ''), $from, \app\common\service\aftersale\RefundStatus::PROCESSING, $logAction !== '' ? $logAction : '重新发起打款', '');
             $exist['status'] = \app\common\service\aftersale\RefundStatus::PROCESSING;
             $exist['refund_fee'] = $amount;
             $exist['refund_to'] = $refundTo;
@@ -100,6 +109,38 @@ class Refund extends Base
 
         $data['id'] = $id;
         return $data;
+    }
+
+    /**
+     * 标记渠道侧已确认退款成功（资金已退出，本地落账可能尚未完成）
+     *
+     * 渠道成功后若本地落账异常，单据会停留在「打款中」。该标记用于让对账/审核链路
+     * 只重试本地落账，绝不再回落余额或重新发起原路退款，避免重复打款。
+     *
+     * @param string $refundNo 退款单号
+     * @param string $source   成功来源：channel 渠道返回 / gateway_confirmed 通知或查单已确认
+     * @return void
+     */
+    public function markGatewaySuccess(string $refundNo, string $source = 'channel'): void
+    {
+        $row = $this->where('refund_no', $refundNo)->find();
+        if (!$row) {
+            return;
+        }
+        $gateway = json_decode((string)($row['gateway_result'] ?? ''), true);
+        if (!is_array($gateway)) {
+            $gateway = [];
+        }
+        if (strtoupper((string)($gateway['gateway_status'] ?? '')) === 'SUCCESS') {
+            return;
+        }
+        $gateway['gateway_status']     = 'SUCCESS';
+        $gateway['gateway_source']    = $source;
+        $gateway['gateway_success_at'] = time();
+        $this->where('refund_no', $refundNo)->update([
+            'gateway_result' => json_encode($gateway, JSON_UNESCAPED_UNICODE),
+            'update_time'    => time(),
+        ]);
     }
 
     /**

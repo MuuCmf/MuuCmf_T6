@@ -1122,6 +1122,19 @@ class RefundCenter
                 self::closeAbortedDoc($refundNo, $row, $e->getMessage());
                 throw $e;
             }
+            // 渠道已确认退款成功（资金已退出）：只允许重试本地落账，
+            // 绝不能回落余额或重新发起原路退款，否则就是重复打款
+            $freshDoc = Db::name('refund')->where('refund_no', $refundNo)->find();
+            if (!empty($freshDoc) && self::hasGatewaySuccess($freshDoc)) {
+                self::writeSyncFailureLog(
+                    $refundNo,
+                    (string)$row['order_no'],
+                    intval($freshDoc['status'] ?? RefundStatus::PROCESSING),
+                    '渠道已退款成功，本地落账失败：' . $e->getMessage()
+                );
+                Log::warning('[售后审核] 渠道已退款成功但本地落账失败，禁止重复发起，refund_no=' . $refundNo . '：' . $e->getMessage());
+                throw new \Exception('渠道已退款成功，本地落账失败，请稍后重试或联系技术人员处理：' . $e->getMessage());
+            }
             // 原路退回失败：网关未受理时回落余额，避免资金挂账
             if ($params['refund_to'] === 1 && $allowFallback
                 && !self::refundInFlight((string)$row['app'], (string)$row['order_no'])) {
@@ -1186,6 +1199,11 @@ class RefundCenter
     {
         $id = intval($row['id'] ?? 0);
         if ($id <= 0) {
+            return false;
+        }
+        // 渠道已确认退款成功：资金已退出，绝不能回置复活后改走余额，否则会二次打款
+        $doc = Db::name('refund')->where('id', $id)->find();
+        if (!empty($doc) && self::hasGatewaySuccess($doc)) {
             return false;
         }
         $status = intval(Db::name('refund')->where('id', $id)->value('status'));
@@ -1806,6 +1824,20 @@ class RefundCenter
                     Log::warning('[售后对账] 渠道终态失败单据跳过回置，refund_no=' . (string)$row['refund_no']);
                     continue;
                 }
+                // 渠道已确认退款成功：只重试本地落账，绝不回置为「已同意」后重新发起。
+                // 否则在支付渠道配置缺失等确定性失败下会走余额回落，造成二次打款。
+                if (self::hasGatewaySuccess($row)) {
+                    $settled = self::syncGatewayRefund([
+                        'out_refund_no' => (string)($row['out_refund_no'] ?? '') ?: (string)$row['refund_no'],
+                        'refund_status' => 'SUCCESS',
+                        'amount'        => ['refund' => intval($row['refund_fee'] ?? 0)],
+                    ], 'sync');
+                    if (!$settled) {
+                        // 落账仍失败：刷新时间避免每轮重复处理，失败原因已由 syncGatewayRefund 写入时间线
+                        Db::name('refund')->where('id', intval($row['id']))->update(['update_time' => time()]);
+                    }
+                    continue;
+                }
                 $gatewayStatus = self::queryGatewayRefundStatus($row, $order);
                 if ($gatewayStatus === 'SUCCESS') {
                     if (self::syncGatewayRefund([
@@ -2362,6 +2394,50 @@ class RefundCenter
     }
 
     /**
+     * 售后单是否已被渠道确认退款成功（资金已退出）
+     *
+     * 与「本地落账是否完成」解耦：落账失败的单据仍会被标记成功，
+     * 审核/对账据此只重试本地落账，严禁回落余额或重新发起原路退款。
+     *
+     * @param array $row 售后单数据
+     * @return bool
+     */
+    private static function hasGatewaySuccess(array $row): bool
+    {
+        $gateway = json_decode((string)($row['gateway_result'] ?? ''), true);
+        return is_array($gateway) && strtoupper((string)($gateway['gateway_status'] ?? '')) === 'SUCCESS';
+    }
+
+    /**
+     * 记录渠道到账同步/本地落账失败原因（连续相同原因只记一次，避免时间线被重试刷屏）
+     *
+     * @param string $refundNo 退款单号
+     * @param string $orderNo  订单号
+     * @param int    $status   当前售后单状态
+     * @param string $reason   失败原因
+     * @return void
+     */
+    private static function writeSyncFailureLog(string $refundNo, string $orderNo, int $status, string $reason): void
+    {
+        $reason = trim($reason);
+        if ($refundNo === '' || $reason === '') {
+            return;
+        }
+        try {
+            $last = Db::name('refund_log')->where('refund_no', $refundNo)->order('id', 'desc')->find();
+            // 同一失败原因连续出现时不再重复写，避免微信退避重推/对账重试把时间线刷满
+            if (!empty($last)
+                && (string)($last['action'] ?? '') === '渠道到账落账失败'
+                && (string)($last['remark'] ?? '') === $reason) {
+                return;
+            }
+            RefundLog::write($refundNo, $orderNo, $status, $status, '渠道到账落账失败', $reason, 3, 0);
+        } catch (\Throwable $e) {
+            // 审计日志失败不影响退款主流程
+        }
+    }
+
+    /**
      * 是否为唯一键冲突（并发重复提交时由数据库唯一索引抛出）
      */
     private static function isDuplicateKey(\Throwable $e): bool
@@ -2425,6 +2501,7 @@ class RefundCenter
         if (empty($order)) {
             $error = '退款单对应订单不存在';
             Log::warning('[售后通知] 退款单对应订单不存在，refund_no=' . $refundNo);
+            self::writeSyncFailureLog($refundNo, (string)($row['order_no'] ?? ''), intval($row['status']), $error);
             return false;
         }
 
@@ -2444,12 +2521,18 @@ class RefundCenter
             return true;
         }
 
+        // 渠道已确认退款成功（资金已退出）：先落「渠道成功」标记。
+        // 即便后续金额/策略校验或本地落账失败，审核与对账也必须只重试落账，
+        // 不得回落余额或重新发起原路退款，从根上避免重复打款。
+        (new Refund())->markGatewaySuccess($refundNo, $source);
+
         // 通知金额必须与售后单一致，避免按错误金额收敛
         $notifiedRefund = intval($resource['amount']['refund'] ?? 0);
         if ($notifiedRefund > 0 && $notifiedRefund !== intval($row['refund_fee'])) {
             $error = '通知退款金额与售后单不一致（notify=' . $notifiedRefund . '，doc=' . intval($row['refund_fee']) . '）';
             Log::error('[售后通知] 通知退款金额与售后单不一致，refund_no=' . $refundNo
                 . '，notify=' . $notifiedRefund . '，doc=' . intval($row['refund_fee']));
+            self::writeSyncFailureLog($refundNo, (string)($row['order_no'] ?? ''), intval($row['status']), $error);
             return false;
         }
 
@@ -2471,6 +2554,7 @@ class RefundCenter
         if (!in_array($orderRefund, [1, 2], true) && !$directRefund) {
             $error = '订单已不在退款流程（refund=' . $orderRefund . '）';
             Log::warning('[售后通知] 订单已不在退款流程，refund_no=' . $refundNo);
+            self::writeSyncFailureLog($refundNo, (string)($row['order_no'] ?? ''), intval($row['status']), $error);
             return false;
         }
 
@@ -2479,6 +2563,7 @@ class RefundCenter
         } catch (\Throwable $e) {
             $error = '应用售后策略不可用：' . $e->getMessage();
             Log::warning('[售后通知] 应用售后策略不可用，refund_no=' . $refundNo . '：' . $e->getMessage());
+            self::writeSyncFailureLog($refundNo, (string)($row['order_no'] ?? ''), intval($row['status']), $error);
             return false;
         }
 
@@ -2492,6 +2577,7 @@ class RefundCenter
             $error = '退款金额与策略口径不一致（doc=' . intval($row['refund_fee']) . '，expected=' . $expected . '）';
             Log::warning('[售后通知] 退款金额与策略口径不一致，转人工核对，refund_no=' . $refundNo
                 . '，doc=' . intval($row['refund_fee']) . '，expected=' . $expected);
+            self::writeSyncFailureLog($refundNo, (string)($row['order_no'] ?? ''), intval($row['status']), $error);
             return false;
         }
 
@@ -2532,6 +2618,8 @@ class RefundCenter
         } catch (\Throwable $e) {
             $error = $e->getMessage();
             Log::error('[售后通知] 渠道退款到账同步失败，refund_no=' . $refundNo . '：' . $e->getMessage());
+            // 失败原因写入售后时间线，便于后台直接看到「渠道已成功但本地落账失败」的具体原因
+            self::writeSyncFailureLog($refundNo, (string)($row['order_no'] ?? ''), intval($row['status']), $error);
             return false;
         }
     }
@@ -2733,6 +2821,10 @@ class RefundCenter
         }
         if (intval($row['status']) !== RefundStatus::PROCESSING) {
             throw new \Exception('仅「打款中」的售后单支持重新发起退款');
+        }
+        // 渠道已确认退款成功（资金已退出）：重新发起会重复打款，必须拦死
+        if (self::hasGatewaySuccess($row)) {
+            throw new \Exception('渠道已确认退款成功，禁止重新发起，请等待本地落账完成或联系技术人员处理');
         }
         if (intval($row['refund_to'] ?? 0) !== 1) {
             throw new \Exception('仅原路退回支持重新发起退款');
