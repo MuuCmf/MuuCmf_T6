@@ -346,9 +346,10 @@ if (!function_exists('curl_request')) {
      * @param array $post post数据(不填则为GET)
      * @param string $cookie 提交的$cookies
      * @param int $returnCookie 是否返回$cookies
+     * @param bool $verifySsl 是否严格校验 SSL 证书（需有可用 CA 包）
      * @return bool|string
      */
-    function curl_request($url, $post = [], $cookie = '', $returnCookie = 0)
+    function curl_request($url, $post = [], $cookie = '', $returnCookie = 0, $verifySsl = false)
     {
         $curl = curl_init();
         curl_setopt($curl, CURLOPT_URL, $url);
@@ -369,13 +370,35 @@ if (!function_exists('curl_request')) {
         curl_setopt($curl, CURLOPT_HEADER, $returnCookie);
         curl_setopt($curl, CURLOPT_TIMEOUT, 10);
         curl_setopt($curl, CURLOPT_RETURNTRANSFER, 1);
-        curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, FALSE);
-        curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, FALSE);
+
+        // 按需开启严格证书校验：优先使用 php.ini 配置的 CA，其次使用项目内置 CA 包
+        $sslCaFile = '';
+        if ($verifySsl) {
+            $sslCaFile = ini_get('curl.cainfo') ?: ini_get('openssl.cafile');
+            if (!$sslCaFile || !is_file($sslCaFile)) {
+                $rootPath = function_exists('root_path') ? root_path() : dirname(__DIR__) . DIRECTORY_SEPARATOR;
+                $sslCaFile = rtrim($rootPath, '/\\') . DIRECTORY_SEPARATOR . 'extend/ssl/cacert.pem';
+            }
+        }
+        if ($sslCaFile && is_file($sslCaFile)) {
+            curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, 2);
+            curl_setopt($curl, CURLOPT_CAINFO, $sslCaFile);
+        } else {
+            if ($verifySsl) {
+                \think\facade\Log::warning('curl_request ssl verify requested but CA bundle not found: ' . $sslCaFile);
+            }
+            curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, false);
+            curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, false);
+        }
 
         $data = curl_exec($curl);
         if (curl_errno($curl)) {
-            return curl_error($curl);
+            $error = curl_error($curl);
+            curl_close($curl);
+            return $error;
         }
+        curl_close($curl);
 
         if ($returnCookie) {
             list($header, $body) = explode("\r\n\r\n", $data, 2);

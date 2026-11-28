@@ -5,21 +5,11 @@ namespace app\common\logic;
 use app\common\logic\Channel;
 use app\common\model\Evaluate as EvaluateModel;
 use app\common\service\Discount as DiscountFacade;
+use app\common\service\logistics\Support\ShipperCatalog;
 
 class Orders extends Base
 {
-    public $shipper = [
-        'SF' => '顺丰快递',
-        'HTKY' => '百世快递',
-        'ZTO' => '中通快递',
-        'STO' => '申通快递',
-        'YTO' => '圆通速递',
-        'YD' => '韵达速递',
-        'YZPY' => '邮政快递包裹',
-        'EMS' => 'EMS',
-        'HHTT' => '天天快递',
-        'JD' => '京东快递'
-    ];
+    public $shipper = ShipperCatalog::MAP;
 
     /**
      * 订单通用状态

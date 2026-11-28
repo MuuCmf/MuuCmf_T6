@@ -195,6 +195,17 @@ SET @sql := IF(@col = 0,
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- ============================================================
+-- 售后单持久化「已收到退回商品」决策，避免原路退款异步到账/对账重试时
+-- 按「货未退回」口径跳过库存回补
+-- ============================================================
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_refund' AND COLUMN_NAME = 'goods_received');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_refund` ADD COLUMN `goods_received` tinyint(1) NOT NULL DEFAULT ''0'' COMMENT ''是否已收到买家退回商品：0否 1是'' AFTER `include_delivery_fee`',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- ============================================================
 -- 统一售后中心 P4/P5：用户申请售后、超时自动关闭（默认 12 小时）、打款滞留对账（30 分钟）、
 -- 退货超时关闭（7 天），以及遗留订单只读巡检（dry-run 对账，不自动补建、不触发打款）
 -- 说明：巡检只覆盖 id 升序单批 200 单；全量对账用 php think refund:reconcile 按 --after-id 续跑

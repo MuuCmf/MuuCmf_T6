@@ -200,6 +200,11 @@ class RefundCenter
         if (in_array($orderRefundFlag, [2, 3], true)) {
             throw new \Exception('订单退货处理中，暂不可申请退款');
         }
+        // 未支付订单没有资金可退；同时拦截「paid=0 但 paid_fee>0」的回调中间态，
+        // 避免生成待审核单后在审核打款阶段才因订单未支付失败、资金与单据不一致
+        if (intval($fresh['paid'] ?? 0) !== 1) {
+            throw new \Exception('订单未支付，无法申请退款');
+        }
 
         $app = (string)($fresh['app'] ?? '');
         if (!self::supports($app)) {
@@ -307,6 +312,8 @@ class RefundCenter
                     'return_company'  => '',
                     'return_no'       => '',
                     'return_time'     => 0,
+                    // 新一轮申请不继承上一轮的「已收到退回商品」决策，必须由后台重新确认
+                    'goods_received'  => 0,
                     // 重新申请须重置创建时间，否则超时关闭任务会按旧申请时间立即关闭新单
                     'create_time'     => $now,
                     'update_time'     => $now,
@@ -707,6 +714,8 @@ class RefundCenter
                 'return_company' => '',
                 'return_no'      => '',
                 'return_time'    => 0,
+                // 新一轮审核不继承上一轮的「已收到退回商品」决策
+                'goods_received' => 0,
                 // 重置创建时间，避免超时关闭任务按旧申请时间立即关闭重开的单据
                 'create_time'   => $now,
                 'update_time'   => $now,
@@ -715,7 +724,9 @@ class RefundCenter
                 ->where('id', intval($order['id']))
                 ->where('refund', '<>', 4)
                 ->update(['refund' => 1, 'update_time' => $now]);
-            if (intval($affected) !== 1) {
+            // 订单本已是「申请中」且同一秒写入时受影响行数可能为 0，不能直接判为状态冲突
+            if (intval($affected) !== 1
+                && intval(Db::name('orders')->where('id', intval($order['id']))->value('refund')) !== 1) {
                 throw new \Exception('订单状态已变更，请刷新后重试');
             }
             RefundLog::write($refundNo, (string)$doc['order_no'], $from, RefundStatus::WAIT_AUDIT, '后台重新处理售后', $remark, 2, self::operatorId($operator));
@@ -924,6 +935,15 @@ class RefundCenter
         if (empty($row)) {
             throw new \Exception('退款单不存在');
         }
+        // 「已收到退回商品」是退货确认时做出的决策，必须跨重试保留：
+        // 本次未显式传入时沿用售后单持久化值，确保异步到账/对账重试仍按已收货口径回补库存
+        if (!$goodsReceived && intval($row['goods_received'] ?? 0) === 1) {
+            $goodsReceived = true;
+        }
+        // 已确认收到退回商品时，库存回补不再受「订单是否已发货」影响
+        if ($goodsReceived) {
+            $options['restore_stock'] = true;
+        }
         // 「全额退款含运费」以售后单持久化值为准；本次显式传参可覆盖，未传则沿用历史决策
         $includeDeliveryFee = array_key_exists('include_delivery_fee', $options)
             ? (intval($options['include_delivery_fee']) === 1 ? 1 : 0)
@@ -1008,6 +1028,20 @@ class RefundCenter
         }
 
         $now = time();
+        // 审核时可改判退款去向（如积分订单退积分、线下人工处理），未指定则沿用申请时的去向。
+        // 必须先校验再置「已同意」并写「审核通过」日志，避免非法去向留下不一致的状态与日志
+        if (array_key_exists('refund_to', $options)) {
+            $targetOverride = intval($options['refund_to']);
+            $policy = PolicyRegistry::resolve((string)$row['app']);
+            if (!in_array($targetOverride, $policy->allowedTargets($order), true)) {
+                throw new \Exception('该订单不支持此退款方式');
+            }
+            Db::name('refund')->where('id', intval($row['id']))->update([
+                'refund_to'   => $targetOverride,
+                'update_time' => $now,
+            ]);
+            $row['refund_to'] = $targetOverride;
+        }
         // 已同意单直接重试打款，无需再次变更状态（避免同秒重试时受影响行数为 0 被误判为状态冲突）
         if ($from !== RefundStatus::AGREED) {
             // 退货中单据在确认收到商品后同样收敛为「已同意」，与退款单并行审批互斥
@@ -1022,21 +1056,16 @@ class RefundCenter
                 throw new \Exception('退款单状态已变更，请刷新后重试');
             }
         }
-        RefundLog::write($refundNo, (string)$row['order_no'], $from, RefundStatus::AGREED, $from === RefundStatus::AGREED ? '重新打款' : '审核通过', $remark, 2, self::operatorId($operator));
-
-        // 审核时可改判退款去向（如积分订单退积分、线下人工处理），未指定则沿用申请时的去向
-        if (array_key_exists('refund_to', $options)) {
-            $targetOverride = intval($options['refund_to']);
-            $policy = PolicyRegistry::resolve((string)$row['app']);
-            if (!in_array($targetOverride, $policy->allowedTargets($order), true)) {
-                throw new \Exception('该订单不支持此退款方式');
-            }
+        // 持久化「已收到退回商品」决策：原路退款可能异步到账，后续通知/对账重试必须沿用本次确认，
+        // 否则已发货实物订单会因「未收货」被跳过库存回补
+        if ($goodsReceived && intval($row['goods_received'] ?? 0) !== 1) {
             Db::name('refund')->where('id', intval($row['id']))->update([
-                'refund_to'   => $targetOverride,
-                'update_time' => $now,
+                'goods_received' => 1,
+                'update_time'    => $now,
             ]);
-            $row['refund_to'] = $targetOverride;
+            $row['goods_received'] = 1;
         }
+        RefundLog::write($refundNo, (string)$row['order_no'], $from, RefundStatus::AGREED, $from === RefundStatus::AGREED ? '重新打款' : '审核通过', $remark, 2, self::operatorId($operator));
 
         $params = $options + [
             'app'                  => (string)$row['app'],
@@ -1100,6 +1129,8 @@ class RefundCenter
                 if (in_array(0, $policy->allowedTargets($order), true)
                     && self::reopenForBalanceFallback($refundNo, $row, $e->getMessage())) {
                     try {
+                        // 记录回落前的原退款去向，余额回落也失败时用于还原，避免下次重试静默改走余额
+                        $originalRefundTo = intval($params['refund_to']);
                         // 渠道失败时执行器已把单据置为「已关闭」，必须先回置为「已同意」，
                         // 否则带 require_doc_status=AGREED 的余额重试会被 createPending 拒绝。
                         $affected = Db::name('refund')
@@ -1120,6 +1151,11 @@ class RefundCenter
                     } catch (\Throwable $fallbackError) {
                         // 落账/渠道失败后执行器可能留下「处理中」或「已关闭」，回置为「已同意」保留重试入口
                         self::restoreAgreedAfterFailure($refundNo, $row, $fallbackError->getMessage());
+                        // 余额回落同样失败：恢复原退款去向，避免管理员下次重试时被静默改走余额
+                        Db::name('refund')
+                            ->where('id', intval($row['id']))
+                            ->where('status', RefundStatus::AGREED)
+                            ->update(['refund_to' => $originalRefundTo, 'update_time' => time()]);
                         RefundLog::write($refundNo, (string)$row['order_no'], RefundStatus::AGREED, RefundStatus::AGREED, '退款失败，待重试', $fallbackError->getMessage(), 2, self::operatorId($operator));
                         throw new \Exception('退款失败：' . $fallbackError->getMessage());
                     }
@@ -1286,6 +1322,13 @@ class RefundCenter
         $from = intval($row['status']);
         if (!in_array($from, [RefundStatus::WAIT_AUDIT, RefundStatus::AGREED, RefundStatus::RETURNING], true)) {
             throw new \Exception('该退款单已处理，无法拒绝');
+        }
+        // 买家已回寄商品时，拒绝/关闭必须留下处理原因：退货物流已存在却被直接拒绝会把订单退款标记回 0，
+        // 可能出现「货已退、款未退」且无迹可查；与用户端撤销售后的 return_no 护栏保持同一口径
+        if ($from === RefundStatus::RETURNING
+            && trim((string)($row['return_no'] ?? '')) !== ''
+            && trim($remark) === '') {
+            throw new \Exception('买家已回寄商品，拒绝前请填写处理原因（如未收到退货）');
         }
         $now = time();
         Db::startTrans();
@@ -1748,7 +1791,12 @@ class RefundCenter
                 ? Db::name('orders')->where('id', $orderId)->find()
                 : Db::name('orders')->where('order_no', (string)$row['order_no'])->find();
             $orderRefund = intval($order['refund'] ?? 0);
-            if (empty($order) || !in_array($orderRefund, [1, 2], true)) {
+            // 后台直退（订单无用户申请态 refund=0）也会预建退款单并调用渠道，
+            // 渠道异步返回时同样需要查单收敛，不能按「不在售后流程」跳过。
+            $directRefund = $orderRefund === 0
+                && intval($row['source'] ?? 0) === 2
+                && intval($order['paid'] ?? 0) === 1;
+            if (empty($order) || (!in_array($orderRefund, [1, 2], true) && !$directRefund)) {
                 continue;
             }
             // 打款中：先向渠道核实真实状态。成功则直接收敛；仍在处理则跳过回置，
@@ -1783,10 +1831,29 @@ class RefundCenter
                     Log::warning('[售后对账] 渠道明确 ' . $gatewayStatus . '，停止自动重试并转人工，refund_no=' . (string)$row['refund_no']);
                     continue;
                 }
+                // 直退单没有「申请中/退货中」订单态可回置：渠道明确无该笔退款时关闭单据交后台重试；
+                // 无法查单时保持打款中（仅刷新时间）等待通知，绝不能当成失败重试造成重复打款。
+                if ($directRefund) {
+                    if ($gatewayStatus === 'NOT_FOUND') {
+                        try {
+                            (new Refund())->markClosed((string)$row['refund_no'], '渠道未查询到退款记录，转人工重试');
+                        } catch (\Throwable $e) {
+                            Log::warning('[售后对账] 直退单关闭失败，refund_no=' . (string)$row['refund_no'] . '：' . $e->getMessage());
+                        }
+                    } else {
+                        Db::name('refund')->where('id', intval($row['id']))->update(['update_time' => time()]);
+                    }
+                    continue;
+                }
                 // NOT_FOUND / 查询失败：走原有回置，恢复后台重试入口
             } elseif (self::hasTerminalGatewayFailure($row)) {
                 // 已关闭且渠道曾明确异常/关闭：不得回置复活，否则 reconcileAgreed 会再次打款形成死循环
                 Log::warning('[售后对账] 渠道终态失败单据跳过自动回置，refund_no=' . (string)$row['refund_no']);
+                continue;
+            }
+            // 直退单（订单无申请态）不能按「已同意」回置：reconcileAgreed 只扫 refund=1/2，
+            // 回置后既无法自动重试也没有后台入口；保持当前状态交由「重新处理」或等待通知。
+            if ($directRefund) {
                 continue;
             }
             // 按订单侧意图回置：仍在等待退货的单据必须回到「退货中」，否则会被 approve 当作可直接打款
@@ -2388,7 +2455,13 @@ class RefundCenter
             ], intval($row['refund_fee']), (string)($row['out_refund_no'] ?? ''));
             return true;
         }
-        if (!in_array(intval($order['refund'] ?? 0), [1, 2], true)) {
+        $orderRefund = intval($order['refund'] ?? 0);
+        // 后台直退（无用户申请）预建单：订单仍为未申请但退款单已进入打款流程，
+        // 属于直退在途场景；若按「订单已不在退款流程」丢弃通知，会出现钱已退、订单不收敛。
+        $directRefund = $orderRefund === 0
+            && intval($row['source'] ?? 0) === 2
+            && intval($order['paid'] ?? 0) === 1;
+        if (!in_array($orderRefund, [1, 2], true) && !$directRefund) {
             Log::warning('[售后通知] 订单已不在退款流程，refund_no=' . $refundNo);
             return false;
         }
@@ -2414,6 +2487,9 @@ class RefundCenter
 
         $status = intval($order['status'] ?? 0);
         $needReturn = method_exists($policy, 'needsReturn') ? (bool)$policy->needsReturn($order) : true;
+        // 「已收到退回商品」由商家在退货确认时写入售后单，异步到账必须沿用该决策；
+        // 不能只看订单当前状态，否则已发货实物订单会在通知收敛时丢失库存回补
+        $goodsReceived = intval($row['goods_received'] ?? 0) === 1;
         $params = [
             'app'                  => (string)$row['app'],
             'refund_to'            => intval($row['refund_to']),
@@ -2423,12 +2499,10 @@ class RefundCenter
             // 避免订单状态在途变化后（如虚拟商品已发货）被用户申请规则误拦
             'source'               => 2,
             'force'                => true,
-            // 系统通知不能代替商家确认「已收到退回商品」：
-            // requiresGoodsReceived() 返回的是「是否需要确认收货」，此前被误当成 goods_received=true，
-            // 会让已发货实物订单在 SUCCESS 通知收敛时自动回补库存（货未退回却虚增可售）。
-            // 这里不传 goods_received，由策略 onRefundedInTx() 的钱货分离护栏兜底。
-            // 库存回补仅保留「未发货（货未发出）」与「无需退货（虚拟商品）」两种确定场景。
-            'restore_stock'        => $status === 2 || !$needReturn,
+            // 库存回补的三种确定场景：未发货（货未发出）、无需退货（虚拟商品）、
+            // 或商家已在退货确认时明确「已收到退回商品」并持久化到售后单
+            'restore_stock'        => $status === 2 || !$needReturn || $goodsReceived,
+            'goods_received'       => $goodsReceived,
             'require_order_refund' => intval($order['refund']),
         ];
 

@@ -67,7 +67,8 @@ class Orders
             foreach ($lists as $order) {
                 $stats['scanned']++;
                 try {
-                    $service->cancelUnpaid($order)
+                    // 传取消原因，供模块侧取消通知复用（如预约侧「超时未支付，预约已自动取消」）
+                    $service->cancelUnpaid($order, '超时未支付，系统已自动取消')
                         ? $stats['cancelled']++
                         : $stats['skipped']++;
                 } catch (\Throwable $e) {
