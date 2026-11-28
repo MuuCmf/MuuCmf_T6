@@ -240,11 +240,9 @@ class RefundCenter
         $refundNo = self::buildRefundNo($app, (string)$fresh['order_no']);
         $now = time();
         $orderRefund = 0;
-        // 整单可退金额由策略给出（含运费/积分等口径差异）；只有实际退款金额小于整单可退金额才算部分退款。
-        // 不能根据「是否传了 items」推断：当前各策略的退款金额都不按 items 计算，
-        // 传了 items 但金额仍是整单时若标成部分退款，后台会误以为支持按行退款。
-        $fullRefundable = max(0, $policy->refundableAmount($fresh));
-        $refundType = $amount < $fullRefundable ? 2 : 1;
+        // 当前各应用均为整单退款：items 已在上方显式拒绝，退款类型固定为整单。
+        // 金额与整单可退金额相同时不能据此推断「部分退款」；部分退款需单独接入金额/明细口径。
+        $refundType = 1;
 
         Db::startTrans();
         try {

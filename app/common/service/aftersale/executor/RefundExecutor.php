@@ -176,18 +176,27 @@ class RefundExecutor
             if (isset($refund['refund_fee']) && intval($refund['refund_fee']) !== $amount) {
                 throw new \Exception('退款金额与应退金额不一致，请刷新后重试');
             }
-            // 线下退款的实退金额仅用于账实核对：不得为负、不得超过应退金额，未传时按应退金额记录
+            // 商城当前仅支持整单退款：线下实退金额必须等于应退金额。
+            // 允许实退小于应退会形成「按应退落账、按实退打款」的账实不符，暂不开放。
             if (array_key_exists('actual_fee', $refund)) {
                 $actualFee = intval($refund['actual_fee']);
                 if ($actualFee < 0 || $actualFee > $amount) {
                     throw new \Exception('实退金额需在 0 到应退金额之间');
                 }
+                if ($app === 'minishop' && $actualFee !== $amount) {
+                    throw new \Exception('当前仅支持整单退款，实退金额需与应退金额一致');
+                }
                 $refund['actual_fee'] = $actualFee;
             }
-            // 退款类型按「实退金额 vs 整单可退金额」判定，不能拿实付金额比较：
-            // 例如带运费的订单整单退款也会小于实付（运费不退），不能因此误标为部分退款
-            $fullRefundable = max(0, $policy->refundableAmount($policyOrder));
-            $refund['refund_type'] = ($amount > 0 && $amount < $fullRefundable) ? 2 : 1;
+            if ($app === 'minishop') {
+                // 商城各入口均为整单退款：items 已在上方显式拒绝，退款类型固定为整单。
+                // 若后续接入按金额/按商品明细部分退款，需同时补齐金额、状态、库存与权益的 partial 口径。
+                $refund['refund_type'] = 1;
+            } else {
+                // 其他应用保留原判定：按实退口径与整单可退金额比较。
+                $fullRefundable = max(0, $policy->refundableAmount($policyOrder));
+                $refund['refund_type'] = ($amount > 0 && $amount < $fullRefundable) ? 2 : 1;
+            }
 
             $refund['refund_no'] = self::buildRefundNo($app, $orderNo);
             // 存在待审核/退货中的售后单时禁止直接打款：必须走 RefundCenter::approve 完成审核，
