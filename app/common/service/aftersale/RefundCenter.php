@@ -2385,18 +2385,22 @@ class RefundCenter
      *
      * 微信退款是异步的，申请接口返回 PROCESSING 只代表受理，最终结果通过退款通知下发。
      * 本方法按 out_refund_no 找到售后单后收敛：
-     *   - SUCCESS：按原退款单号幂等重放执行器完成落账，保证资金/库存/权益口径与正常退款一致
+     *   - SUCCESS：以通知/查单结果直接落账，不再调用退款接口，保证资金/库存/权益口径与正常退款一致
      *   - ABNORMAL/CLOSED：关闭售后单，订单保留在售后流程，由后台改走余额/线下或重试
      *   - 其他（PROCESSING）：保持打款中，等待后续通知
      *
      * @param array $resource 微信退款通知解密后的 resource（含 out_refund_no / refund_status / amount）
+     * @param string $source  结果来源：notify 渠道通知 / sync 定时对账 / manual 管理员手工确认
+     * @param string|null $error 失败原因（按引用返回，供后台兜底提示）
      * @return bool 是否已处理
      */
-    public static function syncGatewayRefund(array $resource): bool
+    public static function syncGatewayRefund(array $resource, string $source = 'sync', ?string &$error = null): bool
     {
+        $error = null;
         $outRefundNo = trim((string)($resource['out_refund_no'] ?? ''));
         $refundStatus = strtoupper(trim((string)($resource['refund_status'] ?? '')));
         if ($outRefundNo === '' || $refundStatus === '') {
+            $error = '退款单号或退款状态为空';
             return false;
         }
         $row = Db::name('refund')->where('out_refund_no', $outRefundNo)->find();
@@ -2404,6 +2408,7 @@ class RefundCenter
             $row = Db::name('refund')->where('refund_no', $outRefundNo)->find();
         }
         if (empty($row)) {
+            $error = '未找到退款单 ' . $outRefundNo;
             Log::warning('[售后通知] 未找到退款单，out_refund_no=' . $outRefundNo);
             return false;
         }
@@ -2418,6 +2423,7 @@ class RefundCenter
             ? Db::name('orders')->where('id', $orderId)->find()
             : Db::name('orders')->where('order_no', (string)$row['order_no'])->find();
         if (empty($order)) {
+            $error = '退款单对应订单不存在';
             Log::warning('[售后通知] 退款单对应订单不存在，refund_no=' . $refundNo);
             return false;
         }
@@ -2441,6 +2447,7 @@ class RefundCenter
         // 通知金额必须与售后单一致，避免按错误金额收敛
         $notifiedRefund = intval($resource['amount']['refund'] ?? 0);
         if ($notifiedRefund > 0 && $notifiedRefund !== intval($row['refund_fee'])) {
+            $error = '通知退款金额与售后单不一致（notify=' . $notifiedRefund . '，doc=' . intval($row['refund_fee']) . '）';
             Log::error('[售后通知] 通知退款金额与售后单不一致，refund_no=' . $refundNo
                 . '，notify=' . $notifiedRefund . '，doc=' . intval($row['refund_fee']));
             return false;
@@ -2462,6 +2469,7 @@ class RefundCenter
             && intval($row['source'] ?? 0) === 2
             && intval($order['paid'] ?? 0) === 1;
         if (!in_array($orderRefund, [1, 2], true) && !$directRefund) {
+            $error = '订单已不在退款流程（refund=' . $orderRefund . '）';
             Log::warning('[售后通知] 订单已不在退款流程，refund_no=' . $refundNo);
             return false;
         }
@@ -2469,6 +2477,7 @@ class RefundCenter
         try {
             $policy = PolicyRegistry::resolve((string)$row['app']);
         } catch (\Throwable $e) {
+            $error = '应用售后策略不可用：' . $e->getMessage();
             Log::warning('[售后通知] 应用售后策略不可用，refund_no=' . $refundNo . '：' . $e->getMessage());
             return false;
         }
@@ -2480,6 +2489,7 @@ class RefundCenter
         }
         $expected = $policy->refundableAmount($policyOrder);
         if ($expected !== intval($row['refund_fee'])) {
+            $error = '退款金额与策略口径不一致（doc=' . intval($row['refund_fee']) . '，expected=' . $expected . '）';
             Log::warning('[售后通知] 退款金额与策略口径不一致，转人工核对，refund_no=' . $refundNo
                 . '，doc=' . intval($row['refund_fee']) . '，expected=' . $expected);
             return false;
@@ -2499,6 +2509,11 @@ class RefundCenter
             // 避免订单状态在途变化后（如虚拟商品已发货）被用户申请规则误拦
             'source'               => 2,
             'force'                => true,
+            // 通知/查单已确认资金退出：执行器只做本地落账，禁止再次调用退款接口，
+            // 避免幂等重放遇到 PROCESSING/参数错误后把单据永久留在「打款中」
+            'gateway_confirmed'    => true,
+            'gateway_payload'      => $resource,
+            'gateway_source'       => $source,
             // 库存回补的三种确定场景：未发货（货未发出）、无需退货（虚拟商品）、
             // 或商家已在退货确认时明确「已收到退回商品」并持久化到售后单
             'restore_stock'        => $status === 2 || !$needReturn || $goodsReceived,
@@ -2515,8 +2530,279 @@ class RefundCenter
             Log::info('[售后通知] 渠道退款仍处理中，refund_no=' . $refundNo);
             return true;
         } catch (\Throwable $e) {
+            $error = $e->getMessage();
             Log::error('[售后通知] 渠道退款到账同步失败，refund_no=' . $refundNo . '：' . $e->getMessage());
             return false;
         }
+    }
+
+    /**
+     * 管理员手动同步「打款中」售后单的渠道状态
+     *
+     * 仅处理微信原路退回：主动查微信退款单，成功则按本地正常退款落账；
+     * 渠道处理中 / 未查询到 / 异常关闭均如实返回，不擅自把单据标成完成。
+     *
+     * @param string $refundNo 售后单号
+     * @return array{gateway_status:string,status:int,status_str:string,message:string}
+     * @throws \Exception
+     */
+    public static function syncProcessingRefund(string $refundNo): array
+    {
+        $row = Db::name('refund')->where('refund_no', $refundNo)->find();
+        if (empty($row)) {
+            throw new \Exception('售后单不存在');
+        }
+        $status = intval($row['status']);
+        if ($status === RefundStatus::COMPLETED) {
+            return [
+                'gateway_status' => 'SUCCESS',
+                'status'         => RefundStatus::COMPLETED,
+                'status_str'     => '已完成',
+                'message'        => '该售后单已完成退款',
+            ];
+        }
+        if ($status !== RefundStatus::PROCESSING) {
+            throw new \Exception('仅「打款中」的售后单支持同步渠道状态');
+        }
+        if (intval($row['refund_to'] ?? 0) !== 1) {
+            throw new \Exception('仅原路退回支持同步微信退款状态');
+        }
+
+        $order = self::findOrderForRefund($row);
+        if ((string)($order['pay_channel'] ?? '') !== 'weixin') {
+            throw new \Exception('仅微信支付订单支持同步微信退款状态');
+        }
+        $gatewayStatus = self::queryGatewayRefundStatus($row, $order);
+        if ($gatewayStatus === null) {
+            return [
+                'gateway_status' => 'UNKNOWN',
+                'status'         => RefundStatus::PROCESSING,
+                'status_str'     => '打款中',
+                'message'        => '暂未查询到微信退款状态，请检查支付渠道配置后重试，或到微信商户平台核实退款单',
+            ];
+        }
+        if ($gatewayStatus === 'PROCESSING') {
+            Db::name('refund')->where('id', intval($row['id']))->update(['update_time' => time()]);
+            return [
+                'gateway_status' => 'PROCESSING',
+                'status'         => RefundStatus::PROCESSING,
+                'status_str'     => '打款中',
+                'message'        => '微信侧仍在处理中，尚未到账，请稍后再同步',
+            ];
+        }
+        if (in_array($gatewayStatus, ['ABNORMAL', 'CLOSED'], true)) {
+            try {
+                (new Refund())->markClosed($refundNo, '渠道退款状态 ' . $gatewayStatus);
+                self::writeTerminalGatewayFailure($refundNo, $gatewayStatus, '管理员同步');
+            } catch (\Throwable $e) {
+                Log::warning('[售后兜底] 渠道终态收敛失败，refund_no=' . $refundNo . '：' . $e->getMessage());
+            }
+            return [
+                'gateway_status' => $gatewayStatus,
+                'status'         => RefundStatus::CLOSED,
+                'status_str'     => '已关闭',
+                'message'        => '微信侧退款异常/关闭，售后单已关闭，可改走余额或线下退款',
+            ];
+        }
+        if ($gatewayStatus === 'NOT_FOUND') {
+            $queryNo = (string)($row['out_refund_no'] ?? '') ?: $refundNo;
+            return [
+                'gateway_status' => 'NOT_FOUND',
+                'status'         => RefundStatus::PROCESSING,
+                'status_str'     => '打款中',
+                'out_refund_no'  => $queryNo,
+                'message'        => '微信商户平台未查询到本系统退款单号 ' . $queryNo
+                    . '。可能是商户平台手工退款或历史渠道退款；若商户平台已显示退款成功，请使用「手工确认到账」，不要重新发起；'
+                    . '仅在商户平台确认没有任何退款记录时才重新发起',
+            ];
+        }
+        if ($gatewayStatus !== 'SUCCESS') {
+            return [
+                'gateway_status' => $gatewayStatus,
+                'status'         => RefundStatus::PROCESSING,
+                'status_str'     => '打款中',
+                'message'        => '微信退款状态为 ' . $gatewayStatus . '，暂未完成',
+            ];
+        }
+
+        // 渠道已确认成功：只做本地落账，不再发起退款
+        $error = null;
+        $ok = self::syncGatewayRefund([
+            'out_refund_no' => (string)($row['out_refund_no'] ?? $refundNo),
+            'refund_status' => 'SUCCESS',
+            'amount'        => ['refund' => intval($row['refund_fee'] ?? 0)],
+        ], 'manual', $error);
+        if (!$ok) {
+            return [
+                'gateway_status' => 'SUCCESS',
+                'status'         => RefundStatus::PROCESSING,
+                'status_str'     => '打款中',
+                'message'        => '微信已退款成功，但本地落账失败：' . ($error ?: '未知原因'),
+            ];
+        }
+        return [
+            'gateway_status' => 'SUCCESS',
+            'status'         => RefundStatus::COMPLETED,
+            'status_str'     => '已完成',
+            'message'        => '渠道已退款成功，售后单已同步为已完成',
+        ];
+    }
+
+    /**
+     * 管理员手工确认渠道已退款成功（最后一层兜底）
+     *
+     * 仅在微信原路退回且本地仍为「打款中」时可用；必须填写核实说明，退款日志全程留痕。
+     * 落账仍走统一执行器（结算流水、订单退款状态、权益回滚），不允许直接改售后单状态。
+     *
+     * @param string $refundNo 售后单号
+     * @param array  $operator 操作人
+     * @param string $remark   核实说明（必填）
+     * @return array{status:int,status_str:string,message:string}
+     * @throws \Exception
+     */
+    public static function manuallyConfirmProcessing(string $refundNo, array $operator, string $remark): array
+    {
+        $remark = trim($remark);
+        if ($remark === '') {
+            throw new \Exception('请填写手工确认说明');
+        }
+        $row = Db::name('refund')->where('refund_no', $refundNo)->find();
+        if (empty($row)) {
+            throw new \Exception('售后单不存在');
+        }
+        if (intval($row['status']) !== RefundStatus::PROCESSING) {
+            throw new \Exception('仅「打款中」的售后单支持手工确认到账');
+        }
+        if (intval($row['refund_to'] ?? 0) !== 1) {
+            throw new \Exception('仅原路退回支持手工确认渠道到账');
+        }
+        $order = self::findOrderForRefund($row);
+        if ((string)($order['pay_channel'] ?? '') !== 'weixin') {
+            throw new \Exception('仅微信支付订单支持手工确认渠道到账');
+        }
+        if (intval($order['refund'] ?? 0) !== 1) {
+            throw new \Exception('订单当前不在退款申请中，不能手工完成');
+        }
+
+        RefundLog::write(
+            $refundNo,
+            (string)($row['order_no'] ?? ''),
+            RefundStatus::PROCESSING,
+            RefundStatus::PROCESSING,
+            '管理员手工确认渠道退款成功',
+            $remark,
+            2,
+            self::operatorId($operator)
+        );
+        $error = null;
+        // 手工确认以售后单号定位本地单据，不依赖可能已过期/不一致的渠道退款单号
+        $ok = self::syncGatewayRefund([
+            'out_refund_no' => $refundNo,
+            'refund_status' => 'SUCCESS',
+            'amount'        => ['refund' => intval($row['refund_fee'] ?? 0)],
+        ], 'manual', $error);
+        if (!$ok) {
+            throw new \Exception('本地落账失败：' . ($error ?: '未知原因，请查看退款日志'));
+        }
+        return [
+            'status'     => RefundStatus::COMPLETED,
+            'status_str' => '已完成',
+            'message'    => '已手工确认到账并完成退款',
+        ];
+    }
+
+    /**
+     * 管理员重新发起「打款中」的原路退款
+     *
+     * 仅用于渠道查单明确返回 NOT_FOUND、且管理员已在商户平台核实没有该笔退款记录的场景。
+     * 复用原退款单号重试：微信退款接口对同一 out_refund_no 幂等，不会重复退款；
+     * 不使用「手工确认到账」，避免把未真实退款的订单错误置为已完成。
+     *
+     * @param string $refundNo 售后单号
+     * @param array  $operator 操作人
+     * @param string $remark   重试说明
+     * @return array{status:int,status_str:string,message:string}
+     * @throws \Exception
+     */
+    public static function retryProcessingRefund(string $refundNo, array $operator = [], string $remark = ''): array
+    {
+        $remark = trim($remark);
+        $row = Db::name('refund')->where('refund_no', $refundNo)->find();
+        if (empty($row)) {
+            throw new \Exception('售后单不存在');
+        }
+        if (intval($row['status']) !== RefundStatus::PROCESSING) {
+            throw new \Exception('仅「打款中」的售后单支持重新发起退款');
+        }
+        if (intval($row['refund_to'] ?? 0) !== 1) {
+            throw new \Exception('仅原路退回支持重新发起退款');
+        }
+        $order = self::findOrderForRefund($row);
+        if ((string)($order['pay_channel'] ?? '') !== 'weixin') {
+            throw new \Exception('仅微信支付订单支持重新发起退款');
+        }
+        if (intval($order['refund'] ?? 0) !== 1) {
+            throw new \Exception('订单当前不在退款申请中，不能重新发起');
+        }
+
+        RefundLog::write(
+            $refundNo,
+            (string)($row['order_no'] ?? ''),
+            RefundStatus::PROCESSING,
+            RefundStatus::PROCESSING,
+            '管理员重新发起原路退款',
+            $remark,
+            2,
+            self::operatorId($operator)
+        );
+
+        try {
+            $result = (new RefundExecutor())->execute($order, [
+                'app'                  => (string)($row['app'] ?? 'reservation'),
+                'refund_to'            => 1,
+                'refund_fee'           => intval($row['refund_fee'] ?? 0),
+                'remark'               => $remark !== '' ? $remark : '管理员重新发起原路退款',
+                'source'               => intval($row['source'] ?? 1) ?: 1,
+                // 单据保持当前「打款中」，持锁重读后仍校验订单仍在退款申请中
+                'require_doc_status'   => RefundStatus::PROCESSING,
+                'require_order_refund' => 1,
+            ]);
+        } catch (RefundPendingException $e) {
+            return [
+                'status'     => RefundStatus::PROCESSING,
+                'status_str' => '打款中',
+                'message'    => '已重新向微信发起退款，渠道仍在处理中，请稍后同步状态',
+            ];
+        } catch (RefundResultUnknownException $e) {
+            throw new \Exception('重新发起退款结果未知，请稍后同步渠道状态：' . $e->getMessage());
+        } catch (\Throwable $e) {
+            throw new \Exception('重新发起退款失败：' . $e->getMessage());
+        }
+
+        return [
+            'status'     => RefundStatus::COMPLETED,
+            'status_str' => '已完成',
+            'message'    => '重新发起退款成功，售后单已完成',
+            'result'     => $result,
+        ];
+    }
+
+    /**
+     * 按售后单找订单（优先 order_id，兼容历史单 order_no）
+     *
+     * @param array $row 售后单
+     * @return array
+     * @throws \Exception
+     */
+    private static function findOrderForRefund(array $row): array
+    {
+        $orderId = intval($row['order_id'] ?? 0);
+        $order = $orderId > 0
+            ? Db::name('orders')->where('id', $orderId)->find()
+            : Db::name('orders')->where('order_no', (string)$row['order_no'])->find();
+        if (empty($order)) {
+            throw new \Exception('售后单关联订单不存在');
+        }
+        return $order;
     }
 }

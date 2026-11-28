@@ -638,8 +638,10 @@ class WechatPayment extends PayService
             // 网关明确拒绝：抛给调用方按确定性失败处理，允许改走余额/线下
             throw $e;
         } catch (\GuzzleHttp\Exception\BadResponseException $e) {
-            // 仅「余额不足 / 单号不存在」这类确定未受理的错误按失败处理；
-            // 其余 4xx（尤其参数/单号冲突）可能对应已受理的在途退款，按结果未知保留对账
+            // 微信退款是同步受理接口：4xx 表示本次请求被明确拒绝（参数错误、余额不足、
+            // 单号不存在、验签/权限错误等），资金一定未退出。除 429 限流外均按确定性失败处理，
+            // 不能归入「结果未知」保留打款中；否则商户平台没有退款记录，本地却永久卡在打款中。
+            // 429 / 5xx / 网络超时仍可能是在途或结果未知，继续交由查单与对账收敛。
             $response = $e->getResponse();
             $body = $response ? (string)$response->getBody() : '';
             $data = json_decode($body, true) ?: [];
@@ -647,12 +649,7 @@ class WechatPayment extends PayService
             $code = (string)($data['code'] ?? '');
             $message = (string)($data['message'] ?? $e->getMessage());
             $text = ($code !== '' ? $code . '：' : '') . $message;
-            $rejected = $statusCode >= 400 && $statusCode < 500 && $statusCode !== 429
-                && (stripos($code, 'NOT_ENOUGH') !== false
-                    || stripos($code, 'NOT_EXIST') !== false
-                    || stripos($code, 'NOTEXIST') !== false
-                    || stripos($code, 'NOT_FOUND') !== false);
-            if ($rejected) {
+            if ($statusCode >= 400 && $statusCode < 500 && $statusCode !== 429) {
                 throw new PayRejectedException('退款失败: ' . $text, $statusCode);
             }
             throw new Exception('退款失败: ' . $text);

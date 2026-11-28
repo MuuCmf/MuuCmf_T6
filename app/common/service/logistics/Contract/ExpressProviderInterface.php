@@ -26,6 +26,11 @@ interface ExpressProviderInterface
     public function shipperName(string $shipperCode): string;
 
     /**
+     * 快递公司编码是否可提交查询（格式校验；目录外编码由服务商判定）
+     */
+    public function supportsShipper(string $shipperCode): bool;
+
+    /**
      * 查询物流轨迹
      *
      * @param array $credentials 账号配置：ebusiness_id/api_key/request_type/api_url

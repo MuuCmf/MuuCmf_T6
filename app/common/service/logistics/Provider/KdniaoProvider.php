@@ -43,6 +43,12 @@ final class KdniaoProvider implements ExpressProviderInterface
         return ShipperCatalog::name($shipperCode);
     }
 
+    public function supportsShipper(string $shipperCode): bool
+    {
+        // 只做格式校验：目录外编码可能仍被快递鸟支持（如 ERP 回传），不能按本地目录硬拦截
+        return ShipperCatalog::isWellFormed($shipperCode);
+    }
+
     /**
      * 签名：MD5(请求内容未编码 + APIKey) 后 Base64，URL 编码由表单提交完成一次。
      */
@@ -106,7 +112,16 @@ final class KdniaoProvider implements ExpressProviderInterface
         }
 
         if (empty($json['Success'])) {
-            $reason = (string)($json['Reason'] ?? '');
+            $reason = trim((string)($json['Reason'] ?? ''));
+            // 快递鸟对「已发货但尚无轨迹」返回 Success=false 且 Reason 为 null/空，
+            // 也可能返回「暂无轨迹信息」等提示，属于空态而非服务故障，需与真实失败区分。
+            $isNoTrace = empty($json['Traces'])
+                && ($reason === '' || preg_match('/暂无|无轨迹|无物流|没有轨迹/u', $reason) === 1);
+            if ($isNoTrace) {
+                Log::info('kdniao logistic no trace ' . $this->encodeLog($logContext));
+                return $this->failure('no_trace', '暂无物流信息');
+            }
+
             Log::warning('kdniao logistic query failed ' . $this->encodeLog(
                 $logContext + ['reason' => $reason]
             ));

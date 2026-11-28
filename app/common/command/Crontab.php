@@ -7,6 +7,7 @@ use think\console\Input;
 use think\console\input\Argument;
 use think\console\input\Option;
 use think\console\Output;
+use think\facade\Db;
 use Workerman\Lib\Timer;
 use Workerman\Worker;
 use app\common\model\Crontab as CrontabModel;
@@ -22,6 +23,18 @@ class Crontab extends Command
 
     /** 任务执行类最小间隔（秒），防止 0/负值导致 Timer 高频风暴 */
     const MIN_INTERVAL = 60;
+
+    /** 模块安装状态缓存有效期（秒）：运行中卸载模块后最迟一个周期内停止调度 */
+    const MODULE_CACHE_TTL = 60;
+
+    /** 基础框架目录：不受模块安装状态约束 */
+    const CORE_MODULE_DIRS = ['common', 'admin', 'api', 'ucenter', 'index'];
+
+    /** 模块安装状态缓存：[模块名 => 是否已安装] */
+    protected $moduleSetupMap = null;
+
+    /** 模块安装状态缓存时间戳 */
+    protected $moduleSetupCacheAt = 0;
 
     public function __construct()
     {
@@ -226,6 +239,60 @@ class Crontab extends Command
     }
 
     /**
+     * 任务所属模块是否处于安装状态
+     *
+     * 基础框架目录（common/admin/api/ucenter/index）直接放行；其余目录一律视为模块目录，
+     * 必须在 muucmf_module 中登记且 is_setup=1 才允许执行。无记录同样视为未安装，
+     * 用于拦截「模块已卸载但定时任务行残留」或手工导入 SQL 产生的任务。
+     *
+     * @param string $execute
+     * @return bool
+     */
+    protected function isModuleInstalled($execute)
+    {
+        if (!preg_match('/^app\\\\([a-zA-Z0-9_]+)\\\\crontab\\\\/', (string)$execute, $match)) {
+            return false;
+        }
+
+        $name = $match[1];
+        if (in_array($name, self::CORE_MODULE_DIRS, true)) {
+            return true;
+        }
+
+        try {
+            $map = $this->getModuleSetupMap();
+        } catch (\Throwable $e) {
+            // 模块表查询失败时放行，避免数据库短时不可用导致全部定时任务停摆
+            return true;
+        }
+
+        return isset($map[$name]) && $map[$name] === true;
+    }
+
+    /**
+     * 读取模块安装状态（带短时缓存，避免每个任务、每次调度都查库）
+     *
+     * @return array<string,bool> 模块名 => 是否已安装
+     */
+    protected function getModuleSetupMap()
+    {
+        $now = time();
+        if ($this->moduleSetupMap !== null && $now - $this->moduleSetupCacheAt < self::MODULE_CACHE_TTL) {
+            return $this->moduleSetupMap;
+        }
+
+        $map = [];
+        $rows = Db::name('module')->field('name,is_setup')->select()->toArray();
+        foreach ($rows as $row) {
+            $map[(string)$row['name']] = intval($row['is_setup']) === 1;
+        }
+
+        $this->moduleSetupMap = $map;
+        $this->moduleSetupCacheAt = $now;
+        return $map;
+    }
+
+    /**
      * 安全执行任务：异常不中断调度循环，结果记入任务日志
      *
      * @param array $task
@@ -245,6 +312,11 @@ class Crontab extends Command
                 'description' => '任务执行类不合法或不存在: ' . substr($execute, 0, 120),
                 'status' => 0,
             ]);
+            return;
+        }
+
+        // 所属模块未安装（任务行是卸载残留）时不执行，避免未安装模块的代码仍在后台跑
+        if (!$this->isModuleInstalled($execute)) {
             return;
         }
 
@@ -296,6 +368,10 @@ class Crontab extends Command
                     'description' => '任务执行类不合法或不存在，已跳过: ' . substr((string)$task['execute'], 0, 120),
                     'status' => 0,
                 ]);
+                continue;
+            }
+            // 所属模块未安装（任务行是卸载残留）时跳过且不写失败日志，避免每次启动产生噪音
+            if (!$this->isModuleInstalled($task['execute'])) {
                 continue;
             }
             //格式化天

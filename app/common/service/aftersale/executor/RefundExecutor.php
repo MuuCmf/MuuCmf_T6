@@ -71,7 +71,8 @@ class RefundExecutor
     /**
      * 执行退款
      * @param array $order 订单数据（需含 id 或 order_no）
-     * @param array $refund 退款参数：refund_to / refund_fee / remark / source
+     * @param array $refund 退款参数：refund_to / refund_fee / remark / source；
+     *                       gateway_confirmed=true 时表示渠道已确认 SUCCESS（通知/查单），只做本地落账
      * @return array refund_to / refund_no / refund_result
      * @throws \Exception
      */
@@ -217,16 +218,34 @@ class RefundExecutor
             }
 
             $channel = $this->resolveChannel($refundTo);
-            // 事务外：外部网关调用，避免长事务占用数据库连接
-            try {
-                $transferResult = $channel->transfer($fresh, $refund, $amount);
-            } catch (RefundResultUnknownException $e) {
-                // 结果未知时保留「打款中」状态：此时若按失败关闭，调用方可能改走余额造成重复打款
-                Log::warning('[售后] 原路退回结果未知，退款单保留打款中，order_no=' . $orderNo . '：' . $e->getMessage());
-                throw $e;
-            } catch (\Throwable $e) {
-                (new Refund())->markClosed((string)$refund['refund_no'], $e->getMessage());
-                throw $e;
+            // 渠道退款结果通知/查单已确认 SUCCESS：资金已在渠道侧退出，直接按该结果落账，
+            // 不能再调用一次退款接口。虽然微信退款接口对同一 out_refund_no 幂等，
+            // 但重复请求仍可能返回 PROCESSING/参数错误，导致「钱已到账、单据永远打款中」。
+            $gatewayConfirmed = (bool)($refund['gateway_confirmed'] ?? false);
+            if ($gatewayConfirmed && $refundTo !== 1) {
+                // 仅原路退回允许「渠道已确认」跳过网关调用；余额/线下/积分必须走各自渠道
+                throw new \Exception('该退款方式不支持渠道结果同步落账');
+            }
+            if ($gatewayConfirmed) {
+                $transferResult = [
+                    'return_code'  => 'SUCCESS',
+                    'result_code'  => 'SUCCESS',
+                    'status'       => 'SUCCESS',
+                    'data'         => (array)($refund['gateway_payload'] ?? []),
+                    'confirmed_by' => (string)($refund['gateway_source'] ?? 'notify'),
+                ];
+            } else {
+                // 事务外：外部网关调用，避免长事务占用数据库连接
+                try {
+                    $transferResult = $channel->transfer($fresh, $refund, $amount);
+                } catch (RefundResultUnknownException $e) {
+                    // 结果未知时保留「打款中」状态：此时若按失败关闭，调用方可能改走余额造成重复打款
+                    Log::warning('[售后] 原路退回结果未知，退款单保留打款中，order_no=' . $orderNo . '：' . $e->getMessage());
+                    throw $e;
+                } catch (\Throwable $e) {
+                    (new Refund())->markClosed((string)$refund['refund_no'], $e->getMessage());
+                    throw $e;
+                }
             }
 
             // 渠道已受理但资金未到账（微信退款 PROCESSING）：绝不能按「已完成」落账，

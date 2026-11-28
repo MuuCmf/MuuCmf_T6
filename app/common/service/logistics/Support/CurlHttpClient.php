@@ -19,9 +19,12 @@ final class CurlHttpClient implements HttpClientInterface
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_TIMEOUT        => 10,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,
-            CURLOPT_USERAGENT      => 'MuuCmf-Logistics/1.0',
+            CURLOPT_FOLLOWLOCATION  => true,
+            CURLOPT_MAXREDIRS       => 3,
+            CURLOPT_PROTOCOLS       => CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_IPRESOLVE       => CURL_IPRESOLVE_V4,
+            CURLOPT_USERAGENT       => 'MuuCmf-Logistics/1.0',
         ]);
 
         $this->applySslOptions($curl, $verifySsl);
