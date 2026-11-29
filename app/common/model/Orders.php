@@ -210,6 +210,7 @@ class Orders extends Base
         $today_time = dayTime();
         $map = [
             ['shopid', '=', $shopid],
+            ['paid', '=', 1],
             ['paid_time', 'between', [$today_time[0], $today_time[1]]]
         ];
         if (!empty($app)) {
@@ -231,6 +232,7 @@ class Orders extends Base
         $today_time = dayTime();
         $map = [
             ['shopid', '=', $shopid],
+            ['paid', '=', 1],
             ['pay_channel', 'not in', ['score', 'password']],
             ['paid_time', 'between', [$today_time[0], $today_time[1]]]
         ];
@@ -252,7 +254,8 @@ class Orders extends Base
     public function getWeekPaidFeeSum($shopid = 0, $app = '', $order_info_type = '')
     {
         list($start, $end) = weekTime();
-        $map[] = ['create_time', 'between', [$start, $end]];
+        $map = [];
+        $map[] = ['paid_time', 'between', [$start, $end]];
         $map[] = ['paid', '=', 1];
         $map[] = ['shopid', '=', $shopid];
         $map[] = ['pay_channel', 'not in', ['score', 'password']];
@@ -274,7 +277,8 @@ class Orders extends Base
     public function getMonthPaidFeeSum($shopid = 0, $app = '', $order_info_type = '')
     {
         list($start, $end) = monthTime();
-        $map[] = ['create_time', 'between', [$start, $end]];
+        $map = [];
+        $map[] = ['paid_time', 'between', [$start, $end]];
         $map[] = ['paid', '=', 1];
         $map[] = ['shopid', '=', $shopid];
         $map[] = ['pay_channel', 'not in', ['score', 'password']];
@@ -342,7 +346,7 @@ class Orders extends Base
             $date_end = $start + (3600 * ($i + 1));
             $today_total['time'][$i] = ($i) . ':00-' . ($i + 1) . ':00';
             $map = [];
-            $map[] = ['create_time', 'between', [$date_start, $date_end]];
+            $map[] = ['paid_time', 'between', [$date_start, $date_end]];
             $map[] = ['paid', '=', 1];
             $map[] = ['shopid', '=', $shopid];
             if (!empty($app)) {
@@ -377,7 +381,7 @@ class Orders extends Base
             }
             $week_total['time'][$i] = '周' . ($i + 1);
             $map = [];
-            $map[] = ['create_time', 'between', [$date_start, $date_end]];
+            $map[] = ['paid_time', 'between', [$date_start, $date_end]];
             $map[] = ['paid', '=', 1];
             $map[] = ['shopid', '=', $shopid];
             if (!empty($app)) {
@@ -406,7 +410,7 @@ class Orders extends Base
             $date_end = $start + 86400 * ($i + 1);
             $month_total['time'][$i] = ($i + 1) . '日';
             $map = [];
-            $map[] = ['create_time', 'between', [$date_start, $date_end]];
+            $map[] = ['paid_time', 'between', [$date_start, $date_end]];
             $map[] = ['paid', '=', 1];
             $map[] = ['shopid', '=', $shopid];
             if (!empty($app)) {
@@ -435,7 +439,7 @@ class Orders extends Base
             $date_end = strtotime($year . '-' . intval($i + 1) . " last day of") + 86400;
             $year_total['time'][$i] = ($i + 1) . '月';
             $map = [];
-            $map[] = ['create_time', 'between', [$date_start, $date_end]];
+            $map[] = ['paid_time', 'between', [$date_start, $date_end]];
             $map[] = ['paid', '=', 1];
             $map[] = ['shopid', '=', $shopid];
             if (!empty($app)) {
