@@ -32,16 +32,8 @@ class Base
         // 应用标识只取路由实际命中的应用，禁止由请求参数 app 覆盖：
         // 该字段参与应用安装校验、授权校验与数据归属过滤，允许外部指定会形成越权入口。
         $this->app_name = strtolower((string) App('http')->getName());
-        // 单店私有化部署：TRACE_SINGLE_TENANT=1 时数据域由服务端固定为 0，
-        // 忽略请求参数 shopid，避免单店部署被外部参数切换数据域；SaaS/多店部署保持原行为。
-        $single_tenant = getenv('TRACE_SINGLE_TENANT');
-        if ($single_tenant === false || $single_tenant === '') {
-            $single_tenant = Env::get('TRACE_SINGLE_TENANT', '0');
-        }
-        // 平台ID强制整数化，防止拼接进 whereRaw 等 SQL 场景时形成注入
-        $this->shopid = in_array(strtolower(trim((string)$single_tenant)), ['1', 'true', 'on', 'yes'], true)
-            ? 0
-            : intval($this->params['shopid'] ?? 0);
+        // 平台ID强制整数化，防止拼接进 whereRaw 等 SQL 场景时形成注入。
+        $this->shopid = intval($this->params['shopid'] ?? 0);
         //验证应用安装状态
         $this->appInstalled();
         //记住登录
