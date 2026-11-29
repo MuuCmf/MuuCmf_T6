@@ -60,7 +60,7 @@ class Evaluate extends Api
     {
         $order_no = input('order_no');
         $content = input('content', '', 'text');
-        $images = input('images', '', 'text');
+        $images = input('images', []);
         $value = input('value');
         $uid = get_uid();
         $id = 0;
@@ -113,8 +113,35 @@ class Evaluate extends Api
                 $id = $is_have['id'];
             }
         }
-        //处理评价图片
-        $images = empty($images) ? [] : explode(',', $images);
+        //处理评价图片：兼容数组、JSON 字符串与逗号分隔三种提交格式，最多保留 6 张
+        if (is_string($images)) {
+            $decoded = json_decode($images, true);
+            $images = is_array($decoded) ? $decoded : explode(',', $images);
+        }
+        $images = is_array($images) ? $images : [];
+        $images = array_values(array_filter(array_map(static function ($url) {
+            $url = trim((string)$url);
+            if ($url === '' || mb_strlen($url, 'UTF-8') > 255) {
+                return '';
+            }
+            if (stripos($url, 'javascript:') !== false) {
+                return '';
+            }
+            return $url;
+        }, $images), static fn($url) => $url !== ''));
+        $images = array_slice($images, 0, 6);
+        // images 列为 varchar(600)，按累计长度截断，避免超长写入被截断或报错
+        $picked = [];
+        $length = 0;
+        foreach ($images as $url) {
+            $add = strlen($url) + 3;
+            if ($length + $add > 550) {
+                break;
+            }
+            $picked[] = $url;
+            $length += $add;
+        }
+        $images = $picked;
 
         //提交
         $data = [

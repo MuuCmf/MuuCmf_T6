@@ -92,7 +92,7 @@ class RefundCenter
         // 已拒绝的售后单：执行器不允许对拒绝单打款（防止审核结论被绕过），
         // 但业务触发的退款（拼团失败/取消）本身是既定事实，不能因此永久失败。
         // 这里把单据重新转入后台待审核队列，由人工确认后退款，并让扫描流程停止空转。
-        $existingDoc = Db::name('refund')->where('refund_no', self::buildRefundNo($app, $orderNo))->find();
+        $existingDoc = Db::name('refund')->where('refund_no', RefundExecutor::buildRefundNoForOrder($app, $fresh))->find();
         if (!empty($existingDoc) && intval($existingDoc['status']) === RefundStatus::REJECTED) {
             try {
                 self::enqueueManual($fresh, '已拒绝的售后单因业务退款重新转入人工审核', 3);
@@ -144,7 +144,7 @@ class RefundCenter
                 return true;
             } catch (\Throwable $e) {
                 // 网关已受理但落库失败时退款单停在「打款中」，此时回落余额会造成重复打款，交给对账处理
-                if (self::refundInFlight($app, $orderNo)) {
+                if (self::refundInFlight($app, $orderNo, RefundExecutor::buildRefundNoForOrder($app, $fresh))) {
                     Log::error('[售后自动退款] 原路退回已受理但落库失败，跳过余额回落，order_no=' . $orderNo . '：' . $e->getMessage());
                     return false;
                 }
@@ -194,8 +194,22 @@ class RefundCenter
             throw new \Exception('该订单已删除，无法申请退款');
         }
         $orderRefundFlag = intval($fresh['refund'] ?? 0);
-        if ($orderRefundFlag === 4) {
+        // 本地生活部分退款：历史数据完成后仍保留 refund=4 且 paid=1/refund_status=1，
+        // 只要还有未核销份就允许再次申请，申请前先回退订单退款标记（新数据由策略在完成时回退）。
+        $legacyLocalPartial = (string)($fresh['app'] ?? '') === 'local'
+            && $orderRefundFlag === 4
+            && intval($fresh['paid'] ?? 0) === 1
+            && intval($fresh['refund_status'] ?? 0) === 1;
+        if ($orderRefundFlag === 4 && !$legacyLocalPartial) {
             throw new \Exception('该订单已完成退款');
+        }
+        if ($legacyLocalPartial) {
+            Db::name('orders')
+                ->where('id', intval($fresh['id']))
+                ->where('refund', 4)
+                ->update(['refund' => 0, 'update_time' => time()]);
+            $fresh['refund'] = 0;
+            $orderRefundFlag = 0;
         }
         if (in_array($orderRefundFlag, [2, 3], true)) {
             throw new \Exception('订单退货处理中，暂不可申请退款');
@@ -237,7 +251,7 @@ class RefundCenter
             'source'     => 1,
         ]);
 
-        $refundNo = self::buildRefundNo($app, (string)$fresh['order_no']);
+        $refundNo = RefundExecutor::buildRefundNoForOrder($app, $fresh);
         $now = time();
         $orderRefund = 0;
         // 当前各应用均为整单退款：items 已在上方显式拒绝，退款类型固定为整单。
@@ -434,7 +448,7 @@ class RefundCenter
             return null;
         }
 
-        $refundNo = self::buildRefundNo($app, (string)$fresh['order_no']);
+        $refundNo = RefundExecutor::buildRefundNoForOrder($app, $fresh);
         Db::startTrans();
         try {
             $exist = Db::name('refund')->where('refund_no', $refundNo)->lock(true)->find();
@@ -517,7 +531,7 @@ class RefundCenter
 
         $app = (string)($fresh['app'] ?? '');
         $orderNo = (string)$fresh['order_no'];
-        $refundNo = self::buildRefundNo($app, $orderNo);
+        $refundNo = RefundExecutor::buildRefundNoForOrder($app, $fresh);
         $now = time();
         $remark = mb_substr($reason !== '' ? $reason : '自动退款失败转人工处理', 0, 255);
 
@@ -1072,6 +1086,9 @@ class RefundCenter
             'include_delivery_fee' => $includeDeliveryFee,
             'remark'               => $remark !== '' ? $remark : (string)$row['reason'],
             'source'               => intval($row['source']) ?: 1,
+            // 复用售后单自身的退款单号：本地生活多轮部分退款每轮单号不同，
+            // 执行器不能按订单重新派生，否则会打到已完成的历史单上。
+            'refund_no'            => $refundNo,
             // 打款前由执行器复核单据仍为「已同意」，避免并发拒绝/关闭后继续打款
             'require_doc_status' => RefundStatus::AGREED,
             // 透传给策略：确认收到退回商品时允许回补库存（策略会结合持锁后的订单状态复核）
@@ -1135,7 +1152,7 @@ class RefundCenter
             }
             // 原路退回失败：网关未受理时回落余额，避免资金挂账
             if ($params['refund_to'] === 1 && $allowFallback
-                && !self::refundInFlight((string)$row['app'], (string)$row['order_no'])) {
+                && !self::refundInFlight((string)$row['app'], (string)$row['order_no'], $refundNo)) {
                 $policy = PolicyRegistry::resolve((string)$row['app']);
                 if (in_array(0, $policy->allowedTargets($order), true)
                     && self::reopenForBalanceFallback($refundNo, $row, $e->getMessage())) {
@@ -2351,9 +2368,12 @@ class RefundCenter
      * @param string $orderNo 订单号
      * @return bool
      */
-    private static function refundInFlight(string $app, string $orderNo): bool
+    private static function refundInFlight(string $app, string $orderNo, string $refundNo = ''): bool
     {
-        $row = Db::name('refund')->where('refund_no', self::buildRefundNo($app, $orderNo))->find();
+        if ($refundNo === '') {
+            $refundNo = self::buildRefundNo($app, $orderNo);
+        }
+        $row = Db::name('refund')->where('refund_no', $refundNo)->find();
         return !empty($row) && intval($row['status'] ?? 0) === RefundStatus::PROCESSING;
     }
 

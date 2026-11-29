@@ -198,7 +198,10 @@ class RefundExecutor
                 $refund['refund_type'] = ($amount > 0 && $amount < $fullRefundable) ? 2 : 1;
             }
 
-            $refund['refund_no'] = self::buildRefundNo($app, $orderNo);
+            $providedRefundNo = (string)($refund['refund_no'] ?? '');
+            $refund['refund_no'] = $providedRefundNo !== ''
+                ? $providedRefundNo
+                : self::buildRefundNoForOrder($app, $fresh);
             // 存在待审核/退货中的售后单时禁止直接打款：必须走 RefundCenter::approve 完成审核，
             // 否则后台「直接退款」会绕过审核把待审核单据直接置为打款中（自动退款显式传 force 放行）
             if (!(bool)($refund['force'] ?? false)) {
@@ -385,6 +388,28 @@ class RefundExecutor
     }
 
     /**
+     * 订单维度的退款单号
+     *
+     * 本地生活支持同一订单多轮按份退款：每完成一轮部分退款后策略会把订单 metadata.refund_round
+     * 递增，下一轮使用独立退款单号，避免复用已完成单据（也保证渠道 out_refund_no 每轮唯一）。
+     * 其他应用仍沿用固定派生规则。
+     */
+    public static function buildRefundNoForOrder(string $app, array $order): string
+    {
+        $orderNo = (string)($order['order_no'] ?? '');
+        if ($app === 'local' && $orderNo !== '') {
+            $metadata = is_string($order['metadata'] ?? '')
+                ? (json_decode($order['metadata'], true) ?: [])
+                : (array)($order['metadata'] ?? []);
+            $round = max(1, intval($metadata['refund_round'] ?? 1));
+            if ($round > 1) {
+                return 'RF' . substr(md5('local|' . $orderNo . '|round|' . $round), 0, 30);
+            }
+        }
+        return self::buildRefundNo($app, $orderNo);
+    }
+
+    /**
      * 查询同一订单已完成的外部/余额退款流水（旧链路可能已打款但订单状态未收敛）
      *
      * 必须排除业务分账/佣金类收入流水：预约等应用的分账流水同为
@@ -393,7 +418,7 @@ class RefundExecutor
      */
     private function findCompletedFlow(array $order, string $app): array
     {
-        return (array)(Db::name('capital_flow')
+        $query = Db::name('capital_flow')
             ->where('order_no', (string)($order['order_no'] ?? ''))
             ->where('shopid', intval($order['shopid'] ?? 0))
             ->where('app', $app)
@@ -401,8 +426,18 @@ class RefundExecutor
             ->where('type', 2)
             ->where('status', 1)
             ->where('remark', 'not like', '%的收入%')
-            ->where('remark', 'not like', '%佣金%')
-            ->find() ?: []);
+            ->where('remark', 'not like', '%佣金%');
+        // 多轮部分退款：只认本轮开始之后产生的流水，避免拿上一轮退款流水把本轮静默收敛
+        if ($app === 'local') {
+            $metadata = is_string($order['metadata'] ?? '')
+                ? (json_decode($order['metadata'], true) ?: [])
+                : (array)($order['metadata'] ?? []);
+            $minFlowId = intval($metadata['refund_flow_id'] ?? 0);
+            if ($minFlowId > 0) {
+                $query->where('id', '>', $minFlowId);
+            }
+        }
+        return (array)($query->find() ?: []);
     }
 
     /**
@@ -422,7 +457,7 @@ class RefundExecutor
 
         $policy = PolicyRegistry::resolve((string)($order['app'] ?? ''));
         $amount = intval($completed['price'] ?? ($order['paid_fee'] ?? 0));
-        $businessRefundNo = self::buildRefundNo((string)($order['app'] ?? ''), $orderNo);
+        $businessRefundNo = self::buildRefundNoForOrder((string)($order['app'] ?? ''), $order);
         // 退款状态口径同样按「实退 vs 实付」判定：运费不退属于部分退款
         $orderRefundStatus = ($amount > 0 && $amount < intval($order['paid_fee'] ?? 0)) ? 1 : 3;
         // 仅当本次确实把订单收敛为「已退款」时才发到账通知，避免 paid=0 等异常状态误发
