@@ -142,8 +142,14 @@ class Menu extends Admin
                     $menu_3_list = $this->MenuModel->where($map_3_level)->field('id,pid,title,url,icon,tip,type,module,hide')->order('sort asc')->select()->toArray();
 
                     // 检测三级菜单权限
+                    // 注意：菜单同步(auth_rule)写入三级节点时 type 为 RULE_URL，历史上也有按 RULE_MAIN 落库的数据，
+                    // 因此两种类型都校验一次，避免非超管三级菜单恒为空。
                     foreach ($menu_3_list as $k3 => $v3) {
-                        if (!$this->isRoot && !$this->checkRule($v3['url'], get_uid(), AuthRule::RULE_MAIN, null)) {
+                        if (
+                            !$this->isRoot
+                            && !$this->checkRule($v3['url'], get_uid(), AuthRule::RULE_URL, null)
+                            && !$this->checkRule($v3['url'], get_uid(), AuthRule::RULE_MAIN, null)
+                        ) {
                             unset($menu_3_list[$k3]);
                             continue; //继续循环
                         }

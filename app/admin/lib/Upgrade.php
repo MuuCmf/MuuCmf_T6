@@ -1258,8 +1258,10 @@ class Upgrade
             if (!empty($content)) {
                 $sql = (new SqlFile())->getSqlFromFile($sql_path, false, ['muucmf_' => config('database.connections.mysql.prefix')]);
                 if ($sql) {
+                    // 本次执行过 DDL 的表，收尾统一清理字段缓存
+                    $ddl_tables = [];
                     foreach ($sql as $s) {
-                        // 按 ";\n" 切分后，文件末尾会多出一条空语句；空 SQL 在 PHP 8 下会抛 ValueError，需直接跳过
+                        // 兜底跳过空语句：空 SQL 在 PHP 8 下会抛 ValueError
                         $s = trim($s);
                         if ($s === '') {
                             continue;
@@ -1276,6 +1278,9 @@ class Upgrade
                         try {
                             @Db::query($s);
                             $executed++;
+                            foreach ($this->sqlDdlTables($s) as $table) {
+                                $ddl_tables[$table] = true;
+                            }
                         } catch (\Throwable $e) {
                             // 保持“单条失败继续执行”的既有语义，但把失败语句暴露给前端与日志
                             $errors[] = ['sql' => $s, 'msg' => $e->getMessage()];
@@ -1285,6 +1290,9 @@ class Upgrade
                             ]);
                         }
                     }
+                    // 结构变更后必须清理表字段缓存：fields_cache 开启时字段列表会永久缓存，
+                    // 不清理会让新字段在业务侧继续报「数据表字段不存在」，表现为升级成功但功能不可用
+                    $this->clearFieldsCache(array_keys($ddl_tables));
                     $this->log($app, $log_version, 'sql', '升级 SQL 执行完成', [
                         'executed' => $executed,
                         'skipped'  => $skipped,
@@ -1308,6 +1316,62 @@ class Upgrade
         }
 
         return ['executed' => $executed, 'skipped' => $skipped, 'errors' => $errors];
+    }
+
+    /**
+     * 提取语句中涉及的 DDL 表名
+     *
+     * 守卫式写法把 ALTER 放在 `SET @sql := IF(..., 'ALTER TABLE ...', ...)` 的字符串里，
+     * 所以这里对整条语句做扫描，而不是要求语句以 ALTER 开头。
+     *
+     * @param string $sql
+     * @return array 表名列表
+     */
+    private function sqlDdlTables($sql)
+    {
+        preg_match_all(
+            '/\b(?:ALTER|CREATE|DROP|RENAME)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?`?([A-Za-z0-9_]+)`?/i',
+            (string) $sql,
+            $matches
+        );
+
+        return $matches[1] ?? [];
+    }
+
+    /**
+     * 清理表字段缓存
+     *
+     * 缓存键与 think-orm PDOConnection::getSchemaCacheKey() 保持一致（host:port@库.表），
+     * 升级只删除本次涉及的表，避免整库缓存失效。
+     *
+     * @param array $tables 表名列表
+     * @return void
+     */
+    private function clearFieldsCache(array $tables)
+    {
+        if (empty($tables)) {
+            return;
+        }
+        try {
+            $connection = Db::connect();
+            $cache = $connection->getCache();
+            if (empty($cache)) {
+                return;
+            }
+            $database = (string) $connection->getConfig('database');
+            $prefix = (string) $connection->getConfig('hostname') . ':' . (string) $connection->getConfig('hostport') . '@';
+            foreach ($tables as $table) {
+                $table = trim((string) $table, '`');
+                if ($table === '') {
+                    continue;
+                }
+                $schema = strpos($table, '.') !== false ? $table : $database . '.' . $table;
+                $cache->delete($prefix . $schema);
+            }
+        } catch (\Throwable $e) {
+            // 缓存清理失败不影响升级结果，最多退化为需要手工 php think clear --cache
+            trace('upgrade clear fields cache failed: ' . $e->getMessage(), 'error');
+        }
     }
 
     /**
