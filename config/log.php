@@ -18,8 +18,9 @@ return [
     // 日志通道列表
     'channels'     => [
         'file' => [
-            // 日志记录方式
-            'type'           => 'File',
+            // 日志记录方式：使用容错驱动，落盘失败时降级而非抛异常，
+            // 避免日志目录不可写导致支付等业务接口失败（见 app/common/log/SafeFile.php）
+            'type'           => \app\common\log\SafeFile::class,
             // 日志保存目录
             'path'           => '',
             // 单文件日志写入
