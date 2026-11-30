@@ -36,6 +36,7 @@
 29.【修复】修复评价图片提交与截断
 30.【修复】修复消息溢出检测与展开按钮
 31.【修复】修复售后退款金额与流程异常
+注：更新后需要重启计划任何、消息队列守护进程
 
 > 升级说明：需执行 `data/upgrade.sql` 本版本追加的全部段落（均可重复执行）：`muucmf_refund` 新增 `include_delivery_fee` / `goods_received`；`muucmf_orders` 新增 `idx_refund_id`、`muucmf_vip` 新增 `idx_status_end`、`muucmf_crontab_log` 新增 `idx_cid_time`；`muucmf_message_task` 新增 `is_archived` / `archive_time` 与 `idx_shop_archived_status`；消息中心新增「任务归档」「任务恢复」两个隐藏权限节点。**执行后必须清理字段缓存**（`php think clear --cache`），否则 `fields_strict` 会报「数据表字段不存在:[is_archived]」。全新安装库已同步（`data/install.sql`）。本版本无新增定时任务，但「消息数据清理」任务现在会顺带自动归档 90 天前终态任务。消息失败重试改为投递队列执行，升级后请确认队列消费者正常运行并执行 `php think queue:restart` 重启常驻队列，否则失败消息不会被重试。微信退款改为按异步通知 / 查单收敛：站点 `WEB_SITE_URL` 必须为 https，否则不会下发退款通知地址（仅记录告警日志），退款结果依赖退款查单与对账；退款申请返回 `PROCESSING` 时单据保持「打款中」，可在后台使用新增的「同步渠道状态 / 手工确认到账 / 重新发起退款」处理。小程序静默登录不再自动建号，未注册会员返回 `unregistered`，需前端引导用户走手动注册，旧版小程序客户端请同步升级。`config/cloud.php` 云端 API 默认地址调整为 `https://www.muucmf.com/cloud/`，如使用自定义地址请自行覆盖。后台与前台静态资源已重建，升级后需强刷浏览器 / 清 CDN 缓存。执行后刷新缓存（`php think clear`）。版本号更新为 `2.2.9.202601130_release`。
 
