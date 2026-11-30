@@ -1295,8 +1295,14 @@ class Upgrade
         }
 
         // 模块专属模板定义已下沉到各模块 info/message_templates.sql，升级后重放补齐
+        // 系统升级可能涉及多个模块，全量重放；单应用更新只重放自身，
+        // 避免顺带把其它应用已被后台删除/停用的模板行重建出来
         try {
-            \app\common\service\message\ModuleTemplateSeeder::replayAll();
+            if ($app === 'system') {
+                \app\common\service\message\ModuleTemplateSeeder::replayAll();
+            } else {
+                \app\common\service\message\ModuleTemplateSeeder::replayApp($app);
+            }
         } catch (\Throwable $e) {
             // 模板种子失败不影响升级主流程
         }

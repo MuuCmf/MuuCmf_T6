@@ -1162,6 +1162,8 @@ INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, 
 ('5F7C8D9E-AFB0-4FC1-9AD2-7E8D9EAFBCDE', '任务详情', 'B5D2E3F4-0516-4B27-9C38-D4E9FA0B2134', 6, 'admin/messagecenter/taskdetail', 1, 0, '', '消息中心', 0, '', 'admin'),
 ('6A8D9EAF-B0C1-4AD2-8BE3-8F9EAFB0CDEF', '任务取消', 'B5D2E3F4-0516-4B27-9C38-D4E9FA0B2134', 7, 'admin/messagecenter/taskcancel', 1, 0, '', '消息中心', 0, '', 'admin'),
 ('7B9EAFB0-C1D2-4BE3-9CF4-9A0FB0C1DEFA', '任务重试', 'B5D2E3F4-0516-4B27-9C38-D4E9FA0B2134', 8, 'admin/messagecenter/taskretry', 1, 0, '', '消息中心', 0, '', 'admin'),
+('A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D', '任务归档', 'B5D2E3F4-0516-4B27-9C38-D4E9FA0B2134', 9, 'admin/messagecenter/taskarchive', 1, 0, '', '消息中心', 0, '', 'admin'),
+('B2C3D4E5-F6A7-4B8C-9D0E-1F2A3B4C5D6E', '任务恢复', 'B5D2E3F4-0516-4B27-9C38-D4E9FA0B2134', 10, 'admin/messagecenter/taskrestore', 1, 0, '', '消息中心', 0, '', 'admin'),
 ('8CAFB0C1-D2E3-4CF4-8A05-0B10C1D2EFAB', '单条重试', 'C6E3F405-1627-4C38-8D49-E5FA0B1C3245', 9, 'admin/messagecenter/recordretry', 1, 0, '', '消息中心', 0, '', 'admin'),
 ('0B38495A-6B7C-4B8D-9C9E-3A4F5A6B879B', '记录导出', 'C6E3F405-1627-4C38-8D49-E5FA0B1C3245', 10, 'admin/messagecenter/recordexport', 1, 0, '', '消息中心', 0, '', 'admin'),
 ('AEB1C2D3-F405-4E16-8C27-2D32E3F4ABCD', '设置保存', 'F9162738-495A-4F6B-9A7C-182D3E4F6578', 11, 'admin/messagecenter/settingsave', 1, 0, '', '消息中心', 0, '', 'admin'),
@@ -1377,16 +1379,19 @@ CREATE TABLE IF NOT EXISTS `muucmf_message_task` (
   `record_failed` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '渠道记录失败数',
   `record_blocked` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '渠道记录拦截数',
   `status` varchar(16) NOT NULL DEFAULT 'pending' COMMENT 'pending/running/scheduled/finished/partial/failed/canceled',
+  `is_archived` tinyint(1) UNSIGNED NOT NULL DEFAULT '0' COMMENT '是否归档 0否 1是',
   `send_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '计划发送时间，0立即',
   `start_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '开始时间',
   `finish_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '结束时间',
+  `archive_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '归档时间',
   `operator_uid` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '操作人UID',
   `remark` varchar(255) NOT NULL DEFAULT '' COMMENT '备注',
   `create_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '创建时间',
   `update_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '更新时间',
   PRIMARY KEY (`id`),
   KEY `idx_shop_status` (`shopid`,`status`),
-  KEY `idx_shop_code_time` (`shopid`,`template_code`,`create_time`)
+  KEY `idx_shop_code_time` (`shopid`,`template_code`,`create_time`),
+  KEY `idx_shop_archived_status` (`shopid`,`is_archived`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='消息发送任务表';
 
 -- --------------------------------------------------------

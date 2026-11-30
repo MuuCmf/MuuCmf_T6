@@ -205,6 +205,8 @@ Route::group('messagecenter', function () {
     Route::get('taskdetail', 'admin/MessageCenter/taskDetail');
     Route::post('taskcancel', 'admin/MessageCenter/taskCancel');
     Route::post('taskretry', 'admin/MessageCenter/taskRetry');
+    Route::post('taskarchive', 'admin/MessageCenter/taskArchive');
+    Route::post('taskrestore', 'admin/MessageCenter/taskRestore');
 
     // 记录
     Route::get('record', 'admin/MessageCenter/record');

@@ -1051,4 +1051,44 @@ SET @sql := IF(@idx = 0,
   'SELECT 1');
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
+-- ============================================================
+-- 消息任务归档（软归档，不删任务和发送记录）
+-- 1) is_archived/archive_time：终态任务归档标记
+-- 2) idx_shop_archived_status：列表默认过滤未归档任务
+-- ============================================================
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_message_task' AND COLUMN_NAME = 'is_archived');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_message_task` ADD COLUMN `is_archived` tinyint(1) UNSIGNED NOT NULL DEFAULT ''0'' COMMENT ''是否归档 0否 1是'' AFTER `status`',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_message_task' AND COLUMN_NAME = 'archive_time');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_message_task` ADD COLUMN `archive_time` int(11) UNSIGNED NOT NULL DEFAULT ''0'' COMMENT ''归档时间'' AFTER `finish_time`',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_message_task' AND INDEX_NAME = 'idx_shop_archived_status');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_message_task` ADD INDEX `idx_shop_archived_status` (`shopid`,`is_archived`,`status`)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 执行后必须清理字段缓存，否则 fields_strict 会报“数据表字段不存在:[is_archived]”
+-- 命令：php think clear --cache
+
+-- ============================================================
+-- 消息任务归档 / 恢复权限节点（隐藏菜单，供角色授权页同步 auth_rule）
+-- ============================================================
+DELETE FROM `muucmf_menu` WHERE `id` IN (
+  'A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D',
+  'B2C3D4E5-F6A7-4B8C-9D0E-1F2A3B4C5D6E'
+);
+INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
+('A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D', '任务归档', 'B5D2E3F4-0516-4B27-9C38-D4E9FA0B2134', 9, 'admin/messagecenter/taskarchive', 1, 0, '', '消息中心', 0, '', 'admin'),
+('B2C3D4E5-F6A7-4B8C-9D0E-1F2A3B4C5D6E', '任务恢复', 'B5D2E3F4-0516-4B27-9C38-D4E9FA0B2134', 10, 'admin/messagecenter/taskrestore', 1, 0, '', '消息中心', 0, '', 'admin');
+
 

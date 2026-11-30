@@ -22,6 +22,9 @@ class MessageClean
     /** 单次删除上限，避免长事务锁表 */
     protected const CHUNK = 2000;
 
+    /** 终态任务自动归档天数（发送记录仍按 MESSAGE_RECORD_RETAIN_DAYS 保留） */
+    protected const ARCHIVE_AFTER_DAYS = 90;
+
     /**
      * 定时任务入口
      *
@@ -49,15 +52,52 @@ class MessageClean
         $deadline = time() - $retainDays * 86400;
 
         try {
+            $archived = $this->archiveTasks(time() - self::ARCHIVE_AFTER_DAYS * 86400);
             $deleted = $this->cleanRecords($deadline);
             $this->cleanSuppression();
             $this->cleanFailedJobs();
-            Log::info('[message] clean cron done: records=' . $deleted . ', retain_days=' . $retainDays);
+            Log::info('[message] clean cron done: archived=' . $archived . ', records=' . $deleted . ', retain_days=' . $retainDays);
         } catch (\Throwable $e) {
             Log::error('[message] clean cron failed: ' . $e->getMessage());
         }
 
         return true;
+    }
+
+    /**
+     * 归档长期未更新的终态任务
+     *
+     * 只处理 finished/partial/failed/canceled，pending/running/scheduled 不归档，
+     * 避免与正在执行的批次、补偿重投互相影响。归档为软标记，不删除任务和记录。
+     *
+     * @param int $deadline 早于该时间视为可归档
+     * @return int 归档条数
+     */
+    protected function archiveTasks(int $deadline): int
+    {
+        $now = time();
+        $archived = 0;
+        do {
+            $ids = Db::name('message_task')
+                ->whereIn('status', MessageTask::TERMINAL_STATUS)
+                ->where('is_archived', 0)
+                ->where('update_time', '<', $deadline)
+                ->order('id asc')
+                ->limit(self::CHUNK)
+                ->column('id');
+            if (empty($ids)) {
+                break;
+            }
+            $archived += (int)Db::name('message_task')
+                ->whereIn('id', $ids)
+                ->where('is_archived', 0)
+                ->update([
+                    'is_archived'  => 1,
+                    'archive_time' => $now,
+                ]);
+        } while (count($ids) === self::CHUNK);
+
+        return $archived;
     }
 
     /**

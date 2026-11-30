@@ -591,8 +591,15 @@ class MessageCenter extends Admin
         $status = trim((string)input('status', '', 'trim'));
         $code = trim((string)input('template_code', '', 'trim'));
         $keyword = trim((string)input('keyword', '', 'trim'));
+        // 归档筛选：默认只看未归档；all 用于同时查看历史归档任务
+        $archive = trim((string)input('archive', '0', 'trim'));
 
         $query = Db::name('message_task')->where('shopid', $this->shopid);
+        if ($archive === '1') {
+            $query->where('is_archived', 1);
+        } elseif ($archive !== 'all') {
+            $query->where('is_archived', 0);
+        }
         if ($status !== '') {
             $query->where('status', $status);
         }
@@ -818,9 +825,121 @@ class MessageCenter extends Admin
     public function taskRetry()
     {
         $id = input('id', 0, 'intval');
+        $row = Db::name('message_task')->where('id', $id)->where('shopid', $this->shopid)->field('id,is_archived')->find();
+        if (empty($row)) {
+            return $this->error('任务不存在');
+        }
+        if ((int)$row['is_archived'] === 1) {
+            return $this->error('任务已归档，请先恢复后再重试');
+        }
+
         $summary = MessageCenterService::retry($id, (int)$this->shopid);
 
         return $this->success('重试完成', $summary);
+    }
+
+    /**
+     * 批量归档任务
+     *
+     * 只归档终态任务；pending/running/scheduled 与已归档任务会跳过。
+     * 归档不删数据，只是从默认列表隐藏，可在「已归档」筛选中查看和恢复。
+     *
+     * @return \think\Response
+     */
+    public function taskArchive()
+    {
+        return $this->toggleTaskArchive(true);
+    }
+
+    /**
+     * 批量恢复已归档任务
+     *
+     * @return \think\Response
+     */
+    public function taskRestore()
+    {
+        return $this->toggleTaskArchive(false);
+    }
+
+    /**
+     * 归档 / 恢复任务
+     *
+     * @param bool $archive true 归档，false 恢复
+     * @return \think\Response
+     */
+    protected function toggleTaskArchive(bool $archive)
+    {
+        $ids = input('ids', []);
+        if (!is_array($ids)) {
+            $ids = explode(',', (string)$ids);
+        }
+        $ids = array_values(array_unique(array_filter(array_map('intval', (array)$ids), function ($id) {
+            return $id > 0;
+        })));
+        if (empty($ids)) {
+            return $this->error('请选择任务');
+        }
+        if (count($ids) > 200) {
+            return $this->error('单次最多处理 200 个任务');
+        }
+
+        $rows = Db::name('message_task')
+            ->where('shopid', $this->shopid)
+            ->whereIn('id', $ids)
+            ->field('id,status,is_archived')
+            ->select()
+            ->toArray();
+
+        $matched = [];
+        $skipped = count($ids) - count($rows);
+        foreach ($rows as $row) {
+            $archived = (int)$row['is_archived'] === 1;
+            if ($archive) {
+                if ($archived || !in_array((string)$row['status'], MessageTask::TERMINAL_STATUS, true)) {
+                    $skipped++;
+                    continue;
+                }
+            } elseif (!$archived) {
+                $skipped++;
+                continue;
+            }
+            $matched[] = (int)$row['id'];
+        }
+
+        $affected = 0;
+        if (!empty($matched)) {
+            $now = time();
+            $query = Db::name('message_task')
+                ->where('shopid', $this->shopid)
+                ->whereIn('id', $matched);
+            if ($archive) {
+                $query->whereIn('status', MessageTask::TERMINAL_STATUS)->where('is_archived', 0);
+                $affected = (int)$query->update([
+                    'is_archived' => 1,
+                    'archive_time' => $now,
+                    'update_time'  => $now,
+                ]);
+            } else {
+                $query->where('is_archived', 1);
+                $affected = (int)$query->update([
+                    'is_archived' => 0,
+                    'archive_time' => 0,
+                    'update_time'  => $now,
+                ]);
+            }
+            $skipped += count($matched) - $affected;
+        }
+
+        $message = $archive ? '已归档' : '已恢复';
+        if ($affected === 0) {
+            $message = $archive ? '没有可归档的任务' : '没有可恢复的任务';
+        }
+
+        return $this->success($message, [
+            'archived' => $archive ? $affected : 0,
+            'restored' => $archive ? 0 : $affected,
+            'skipped'  => $skipped,
+        ]);
     }
 
     /* ==================== 记录 ==================== */
@@ -1412,6 +1531,8 @@ class MessageCenter extends Admin
     {
         $statusMap = $this->statusLabels();
         $cancelable = in_array($row['status'], [MessageTask::STATUS_PENDING, MessageTask::STATUS_RUNNING, MessageTask::STATUS_SCHEDULED], true);
+        $archived = (int)($row['is_archived'] ?? 0) === 1;
+        $archivable = !$archived && in_array($row['status'], MessageTask::TERMINAL_STATUS, true);
         $channelText = implode('/', array_map(function ($channel) {
             return $this->channelLabels()[$channel] ?? $channel;
         }, $this->decodeArray($row['channels'])));
@@ -1453,6 +1574,11 @@ class MessageCenter extends Admin
             'create_text'    => time_format((int)$row['create_time']),
             'finish_text'    => (int)$row['finish_time'] > 0 ? time_format((int)$row['finish_time']) : '',
             'cancelable'     => $cancelable,
+            'archived'       => $archived,
+            'archivable'     => $archivable,
+            'restorable'     => $archived,
+            'archive_time'   => (int)($row['archive_time'] ?? 0),
+            'archive_text'   => (int)($row['archive_time'] ?? 0) > 0 ? time_format((int)$row['archive_time']) : '',
         ];
     }
 
