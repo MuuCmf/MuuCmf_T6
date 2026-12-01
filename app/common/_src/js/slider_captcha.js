@@ -33,7 +33,7 @@
         '.muu-slider-stage{position:relative;overflow:hidden;border-radius:8px;background:#f5f6f7}',
         '.muu-slider-stage .muu-slider-bg{display:block;width:100%;height:100%;user-select:none;-webkit-user-drag:none}',
         '.muu-slider-stage .muu-slider-piece{position:absolute;z-index:2;pointer-events:none;user-select:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.25))}',
-        '.muu-slider-loading{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;gap:8px;color:#8f959e;font-size:13px;background:rgba(255,255,255,.72)}',
+        '.muu-slider-loading{position:absolute;z-index:3;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;gap:8px;color:#8f959e;font-size:13px;background:rgba(255,255,255,.72)}',
         '.muu-slider-spinner{width:18px;height:18px;border:2px solid #dcdfe6;border-top-color:#409eff;border-radius:50%;animation:muu-slider-spin .7s linear infinite}',
         '.muu-slider-retry{color:#409eff;font-size:13px;cursor:pointer}',
         '.muu-slider-retry:hover{text-decoration:underline}',
@@ -91,6 +91,42 @@
         }
 
         return result;
+    }
+
+    // 预加载单张图片，加载并解码完成后回调，失败也回调
+    function preloadImage(src, done) {
+        if (!src) {
+            done();
+            return;
+        }
+
+        var image = new Image();
+        var finish = function () {
+            // 解码后再替换，浏览器可直接复用已解码位图，避免切换瞬间闪白
+            if (typeof image.decode === 'function') {
+                image.decode().then(done).catch(done);
+                return;
+            }
+            done();
+        };
+        image.onload = finish;
+        image.onerror = done;
+        image.src = src;
+    }
+
+    // 预加载一组图片，全部就绪后回调
+    function preloadImages(list, done) {
+        var remain = list.length;
+        var finish = function () {
+            remain -= 1;
+            if (remain <= 0) {
+                done();
+            }
+        };
+
+        for (var i = 0; i < list.length; i++) {
+            preloadImage(list[i], finish);
+        }
     }
 
     function open(options) {
@@ -182,6 +218,16 @@
         }
 
         function build(challenge) {
+            // 先等新图就绪再替换，避免验证失败重载时出现图片空白的过渡
+            preloadImages([challenge.bg, challenge.slider], function () {
+                if (!$.contains(document.documentElement, $mask[0])) {
+                    return;
+                }
+                renderChallenge(challenge);
+            });
+        }
+
+        function renderChallenge(challenge) {
             data = challenge;
             stageWidth = Math.min(challenge.width, Math.max(220, window.innerWidth - 80));
 
@@ -214,8 +260,7 @@
 
             data = null;
             setLoading('加载中...');
-            $bg.removeAttr('src');
-            $piece.removeAttr('src');
+            // 保留旧图直到新图预加载完成，避免出现图片空白的过渡
             clearState();
             resetDrag();
             load();

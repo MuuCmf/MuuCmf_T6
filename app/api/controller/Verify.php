@@ -106,7 +106,8 @@ class Verify extends Common
 
         return response($binary, 200, [
             'Content-Type'  => 'image/png',
-            'Cache-Control' => 'no-store, no-cache, must-revalidate',
+            // 图片按挑战 ID 唯一生成，短期缓存可让前端预加载直接复用，避免重载时闪白
+            'Cache-Control' => 'private, max-age=60',
         ]);
     }
 
