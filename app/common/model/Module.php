@@ -65,11 +65,17 @@ class Module extends Base
      * 列表页与 getAll() 共用同一份判断：目录不存在时 entry 置空、dir_missing=1，
      * 前端据此隐藏「进入应用」并提示重装，避免点击后 404。
      *
-     * @param array $item
-     * @return array
+     * 入参兼容两种形态：getAll() 传数组，后台列表页分页项是模型对象。
+     * 统一通过 ArrayAccess 原地写入，模型对象上的修改才能反映到最终输出。
+     *
+     * @param array|object $item
+     * @return array|object
      */
-    public function markDirMissing(array $item)
+    public function markDirMissing($item)
     {
+        if (!is_array($item) && !is_object($item)) {
+            return $item;
+        }
         $item['dir_missing'] = 0;
         $name = (string) ($item['name'] ?? '');
         if ($name === '' || $name === '.' || $name === '..') {
