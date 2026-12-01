@@ -26,7 +26,7 @@ use think\facade\Db;
     /** 单次批量上限，与云端接口约定一致 */
     const MAX_BATCH = 100;
     /** 系统内置应用，不参与云端判定 */
-    const SYSTEM_APP = ['admin', 'common', 'channel', 'ucenter', 'api', 'index', 'cloud', 'appstore'];
+    const SYSTEM_APP = ['admin', 'common', 'ucenter', 'api', 'index', 'cloud', 'appstore'];
 
     /** @var array 请求内版本结果 name => ['exists' => bool, 'version' => string] */
     protected static array $versionMap = [];

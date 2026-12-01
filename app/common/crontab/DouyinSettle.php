@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace app\minishop\crontab;
+namespace app\common\crontab;
 
 use app\common\model\CrontabLog;
 use app\common\model\Orders as OrderModel;

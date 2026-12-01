@@ -234,7 +234,7 @@ class Module extends Base
         }
 
         // 排除无效目录
-        $exclude = ['.htaccess', 'extra', 'lang', 'admin', 'common', 'api', 'channel', 'index', 'ucenter'];
+        $exclude = ['.htaccess', 'extra', 'lang', 'admin', 'common', 'api', 'index', 'ucenter'];
         foreach ($dir as $k => $v) {
             if (in_array($v, $exclude)) {
                 unset($dir[$k]);

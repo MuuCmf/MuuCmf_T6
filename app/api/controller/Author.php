@@ -8,6 +8,9 @@ use app\common\logic\Author as AuthorLogic;
 use app\common\model\Follow as FollowModel;
 use app\common\logic\AuthorFollow as AuthorFollowLogic;
 
+/**
+ * 作者控制器，逐渐废弃，迁移至Role控制器
+ */
 class Author extends Api
 {
     protected AuthorModel $AuthorModel;
