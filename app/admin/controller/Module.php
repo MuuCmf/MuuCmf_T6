@@ -124,6 +124,10 @@ class Module extends Admin
             if (isset($info['entry_spa']) && $info['entry_spa'] == true) {
                 $item['entry_spa'] = true;
             }
+
+            // 已安装但代码目录已被删（手工删包、迁移漏拷）时收回「进入应用」入口，
+            // 否则前端按库内 entry 跳转会直接 404；dir_missing 供前端提示重装
+            $item = $this->ModuleModel->markDirMissing($item);
         }
         unset($item);
 
@@ -373,6 +377,11 @@ class Module extends Admin
         $aName = input('name', '', 'text');
 
         if (request()->isPost()) {
+            // 安装弹窗允许改应用名称，之前后端只读 name、alias 被 info.php 覆盖回旧值
+            $aAlias = trim((string) input('alias', '', 'text'));
+            if ($aAlias !== '' && mb_strlen($aAlias) > 30) {
+                return $this->error('应用名称不能超过 30 个字符');
+            }
             try {
                 // 云端应用安装/重新安装只在授权有效时允许（到期、未授权、未激活均拒绝）
                 // 框架内置应用豁免，避免自救入口被云端「未购买」判定拦住
@@ -383,7 +392,7 @@ class Module extends Admin
                         return $this->error(CloudServer::stateMessage($state['state'], 'install'));
                     }
                 }
-                $res = $this->ModuleModel->install($aName);
+                $res = $this->ModuleModel->install($aName, $aAlias);
 
                 if ($res === true) {
                     Cache::tag('module_cloud')->clear();
@@ -423,8 +432,8 @@ class Module extends Admin
             }
 
             if ($res === true) {
-                //删除module表中记录（菜单、权限、行为等已由模型卸载时清理）
-                $this->ModuleModel->where(['id' => $id])->delete();
+                // 应用记录由模型在卸载锁内一并删除（见 Module::uninstall），
+                // 这里只负责清云端缓存，避免请求中断留下半卸载态
                 Cache::tag('module_cloud')->clear();
                 return $this->success('卸载模块成功。', '', cookie('__forward__'));
             } else {

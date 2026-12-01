@@ -49,10 +49,38 @@ class Module extends Base
                     $item['entry'] = $info['entry'];
                 }
             }
+
+            // 已安装应用的代码目录被删（手工删包、迁移漏拷）时收回「进入应用」入口：
+            // 旧实现只在目录存在时才回填 entry，库内旧值会保留下来，点进去必然 404
+            $item = $this->markDirMissing($item);
         }
         unset($item);
 
         return $list;
+    }
+
+    /**
+     * 标记「已安装但代码目录缺失」的应用并收回进入入口
+     *
+     * 列表页与 getAll() 共用同一份判断：目录不存在时 entry 置空、dir_missing=1，
+     * 前端据此隐藏「进入应用」并提示重装，避免点击后 404。
+     *
+     * @param array $item
+     * @return array
+     */
+    public function markDirMissing(array $item)
+    {
+        $item['dir_missing'] = 0;
+        $name = (string) ($item['name'] ?? '');
+        if ($name === '' || $name === '.' || $name === '..') {
+            return $item;
+        }
+        // APP_PATH 自带尾斜杠，不能再拼 '/'，否则双斜杠虽能匹配但会污染日志与判断
+        if (!is_dir(APP_PATH . $name)) {
+            $item['dir_missing'] = 1;
+            $item['entry'] = '';
+        }
+        return $item;
     }
 
     /**
@@ -286,7 +314,7 @@ class Module extends Base
      * @param $id
      * @return bool
      */
-    public function install($name)
+    public function install($name, $alias = '')
     {
         $log = '';
 
@@ -301,109 +329,191 @@ class Module extends Base
             throw new Exception('应用已安装');
         }
 
-        // 更新info内配置数据
-        if (file_exists(APP_PATH . '/' . $name . '/info/info.php')) {
-            // 获取配置数据
-            $info = $this->getInfo($name);
-            // 合并数据表内模块
-            $module = array_merge($module, $info);
+        // 安装/卸载互斥：快速双击会同时通过 is_setup==0 的判断，两次 cleanMenus + addMenus
+        // 交叉执行造成菜单重复，这里用与升级同一套 data/upgrade/locks 文件锁拦住第二次请求
+        $lock = $this->acquireModuleLock($module['name']);
+        if ($lock === false) {
+            throw new Exception('该应用正在安装或卸载，请稍后重试');
+        }
+        if ($lock === null) {
+            throw new Exception('无法创建安装锁，请检查 data 目录是否可写');
         }
 
-        // 导入菜单
-        if (file_exists(APP_PATH . $module['name'] . DIRECTORY_SEPARATOR . 'info' . DIRECTORY_SEPARATOR . 'guide.json')) {
-            //如果存在guide.json
-            $guide = file_get_contents(APP_PATH . $module['name'] . DIRECTORY_SEPARATOR . 'info' . DIRECTORY_SEPARATOR . 'guide.json');
-            $data = json_decode($guide, true);
+        try {
+            // 前置校验：缺 info.php 时旧实现静默跳过合并、照样置 is_setup=1，
+            // 后台留下「已安装但无菜单无表」的空壳应用
+            $infoPath = APP_PATH . '/' . $module['name'] . '/info/info.php';
+            if (!file_exists($infoPath)) {
+                throw new Exception('应用定义文件缺失（info/info.php），无法安装');
+            }
+            $info = $this->getInfo($name);
+            if (!is_array($info) || empty($info)) {
+                throw new Exception('应用定义文件返回非法内容（info/info.php），无法安装');
+            }
 
-            if (!empty($data['menu'])) {
-                //导入菜单项,menu
-                $menu = json_decode($data['menu'], true);
+            // 云端 setup 链路已由 finish() 先把版本写成云端版本，
+            // 这里若被包内 info.php 的旧版本覆盖，装完版本号会倒退、下次又提示可升级
+            $dbVersion = (string) ($module['version'] ?? '');
+            $module = array_merge($module, $info);
+            if ($dbVersion !== '') {
+                $module['version'] = $dbVersion;
+            }
+            // 用户在安装弹窗里填写的名称要生效，info.php 的 alias 只作兜底
+            if ($alias !== '') {
+                $module['alias'] = $alias;
+            }
+
+            // 导入菜单 / 行为 / 行为限制
+            $guideFile = APP_PATH . $module['name'] . DIRECTORY_SEPARATOR . 'info' . DIRECTORY_SEPARATOR . 'guide.json';
+            if (file_exists($guideFile)) {
+                $data = json_decode((string) file_get_contents($guideFile), true);
+                if (!is_array($data)) {
+                    throw new Exception('guide.json 不是合法 JSON，无法导入菜单');
+                }
+
+                $menu = $this->normalizeGuideList(isset($data['menu']) ? $data['menu'] : null);
                 if (!empty($menu)) {
                     $this->cleanMenus($module['name']);
-                    if ($this->addMenus($menu[0]) == true) {
-                        $log .= '&nbsp;&nbsp;>菜单成功安装;<br/>';
+                    // 旧实现只 addMenus($menu[0])，多根菜单会丢掉除第一个以外的全部
+                    foreach ($menu as $root) {
+                        $this->addMenus($root);
                     }
+                    $log .= '&nbsp;&nbsp;>菜单成功安装;<br/>';
                 }
-            }
 
-            if (!empty($data['action'])) {
-                //导入
-                $action = json_decode($data['action'], true);
+                $action = $this->normalizeGuideList(isset($data['action']) ? $data['action'] : null);
                 if (!empty($action)) {
                     $this->cleanAction($module['name']);
-                    if ($this->addAction($action)) {
-                        $log .= '&nbsp;&nbsp;>行为成功导入。<br/>';
-                    }
+                    $this->addAction($action);
+                    $log .= '&nbsp;&nbsp;>行为成功导入。<br/>';
                 }
-            }
 
-            if (!empty($data['action_limit'])) {
-                $action_limit = json_decode($data['action_limit'], true);
+                $action_limit = $this->normalizeGuideList(isset($data['action_limit']) ? $data['action_limit'] : null);
                 if (!empty($action_limit)) {
                     $this->cleanActionLimit($module['name']);
-                    if ($this->addActionLimit($action_limit)) {
-                        $log .= '&nbsp;&nbsp;>行为限制成功导入。<br/>';
-                    }
+                    $this->addActionLimit($action_limit);
+                    $log .= '&nbsp;&nbsp;>行为限制成功导入。<br/>';
                 }
             }
-        }
 
-        // 导入sql文件
-        if (file_exists(APP_PATH . '/' . $module['name'] . '/info/install.sql')) {
+            // 导入sql文件：与升级共用 SqlRunner。
+            // 旧实现按 ";\n" 粗切后只处理含 CREATE TABLE / INSERT INTO 的片段，
+            // 其余（SET/PREPARE 组、DELETE、INSERT IGNORE）被静默丢弃：33 个 install.sql 共 39 条。
             $install_sql = APP_PATH . '/' . $module['name'] . '/info/install.sql';
-            $install_sql = file_get_contents($install_sql);
-            $install_sql = str_replace("\r", "\n", $install_sql);
-            $install_sql = explode(";\n", $install_sql);
-            //系统配置表前缀
-            $prefix = config('database.connections.mysql.prefix');
-
-            foreach ($install_sql as $value) {
-
-                $value = trim($value);
-                if (empty($value)) continue;
-                if (strpos($value, 'CREATE TABLE') !== false) { //创建表
-                    //获取表名
-                    $name = preg_replace("/[\s\S]*CREATE TABLE IF NOT EXISTS `(\w+)`[\s\S]*/", "\\1", $value);
-                    //获取表前缀
-                    $orginal = preg_replace("/[\s\S]*CREATE TABLE IF NOT EXISTS `([a-zA-Z]+_)[\s\S]*/", "\\1", $value);
-                    //替换表前缀
-                    $value = str_replace(" `{$orginal}", " `{$prefix}", $value);
-                    $msg = "创建数据表{$name}";
-                    if (false === Db::execute($value)) {
-                        throw new Exception($msg . '...失败;');
-                    }
+            if (file_exists($install_sql)) {
+                $runner = new \app\common\lib\SqlRunner(\app\common\lib\SqlRunner::MODE_INSTALL, [
+                    'default_prefix' => 'muucmf_',
+                    'target_prefix'  => (string) config('database.connections.mysql.prefix'),
+                    'context'        => $module['name'],
+                ]);
+                try {
+                    $sqlResult = $runner->runFile($install_sql);
+                } catch (\app\common\lib\SqlRunnerException $e) {
+                    $done = isset($e->getResult()['executed']) ? (int) $e->getResult()['executed'] : 0;
+                    throw new Exception($e->getMessage() . '（已成功执行 ' . $done . ' 条，安装中止）');
                 }
-                //写入前清空
-                if (strpos($value, 'INSERT INTO') !== false) { //写入数据
-                    //获取表名
-                    $name = preg_replace("/[\s\S]*INSERT INTO `(\w+)`[\s\S]*/", "\\1", $value);
-                    //获取表前缀
-                    $orginal = preg_replace("/[\s\S]*INSERT INTO `([a-zA-Z]+_)[\s\S]*/", "\\1", $value);
-                    //替换表前缀
-                    $value = str_replace(" `{$orginal}", " `{$prefix}", $value);
-                    //如果存在数据就跳过
-                    $value = str_replace('INSERT INTO', 'INSERT IGNORE INTO', $value);
-
-                    Db::execute($value);
+                $log .= '&nbsp;&nbsp;>SQL 执行 ' . $sqlResult['executed'] . ' 条';
+                if ($sqlResult['skipped'] > 0) {
+                    $log .= '，幂等跳过 ' . $sqlResult['skipped'] . ' 条';
                 }
+                $log .= ';<br/>';
+            }
+
+            // 模块专属消息模板由模块自身 info/message_templates.sql 提供，安装时重放（幂等）
+            try {
+                \app\common\service\message\ModuleTemplateSeeder::replayApp($module['name']);
+            } catch (\Throwable $e) {
+                // 模板种子失败不影响模块安装
+            }
+
+            $module['is_setup'] = 1;
+            // 写入数据库
+            $rs = $this->update($module);
+            if ($rs === false) {
+                throw new Exception('应用数据修改失败');
+            }
+            // 回读校验：受影响 0 行时接口仍会返回成功，状态没真正落库就属「假成功」
+            $setup = $this->where('id', $module['id'])->value('is_setup');
+            if ((int) $setup !== 1) {
+                throw new Exception('应用状态写入失败，安装未完成');
+            }
+
+            return true;
+        } catch (\Throwable $e) {
+            // 安装失败补偿：失败前可能已导入菜单/行为（is_setup 仍是 0，列表页显示未安装），
+            // 不清掉会留下「看不见但生效」的菜单，重试还会再导一遍。表由 install.sql 的
+            // IF NOT EXISTS 兜住，重试可直接补齐，所以这里只回退应用注册数据
+            try {
+                $this->cleanMenus($module['name']);
+                $this->cleanAction($module['name']);
+                $this->cleanActionLimit($module['name']);
+            } catch (\Throwable $cleanError) {
+                trace('[module.install] cleanup failed: ' . $cleanError->getMessage(), 'error');
+            }
+            throw $e;
+        } finally {
+            $this->releaseModuleLock($lock);
+        }
+    }
+
+    /**
+     * 把 guide.json 的段归一化为「可遍历的列表」
+     *
+     * 三种形态并存：JSON 字符串（33 个应用）、单个根节点数组（scrm，含 `_` 子级）、列表数组。
+     * PHP 8.0.2 没有 array_is_list()，用键序列自行判断。
+     */
+    private function normalizeGuideList($value)
+    {
+        if (is_string($value)) {
+            $value = json_decode($value, true);
+        }
+        if (!is_array($value) || empty($value)) {
+            return [];
+        }
+        return $this->isSequentialArray($value) ? $value : [$value];
+    }
+
+    private function isSequentialArray(array $arr)
+    {
+        $i = 0;
+        foreach ($arr as $k => $v) {
+            if ($k !== $i++) {
+                return false;
             }
         }
-
-        // 模块专属消息模板由模块自身 info/message_templates.sql 提供，安装时重放（幂等）
-        try {
-            \app\common\service\message\ModuleTemplateSeeder::replayApp($module['name']);
-        } catch (\Throwable $e) {
-            // 模板种子失败不影响模块安装
-        }
-
-        $module['is_setup'] = 1;
-        // 写入数据库
-        $rs = $this->update($module);
-        if ($rs === false) {
-            throw new Exception('应用数据修改失败');
-        }
-
         return true;
+    }
+
+    /**
+     * 取应用级互斥锁（同一应用的安装与卸载共用）
+     *
+     * @return resource|false|null false=已被占用，null=锁文件不可创建，resource=成功
+     */
+    private function acquireModuleLock($name)
+    {
+        $dir = root_path() . 'data' . DIRECTORY_SEPARATOR . 'upgrade' . DIRECTORY_SEPARATOR . 'locks';
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+            return null;
+        }
+        $safe = preg_replace('/[^A-Za-z0-9_\-]/', '', (string) $name);
+        $file = $dir . DIRECTORY_SEPARATOR . 'module_' . $safe . '.lock';
+        $fp = @fopen($file, 'c');
+        if (!$fp) {
+            return null;
+        }
+        if (!@flock($fp, LOCK_EX | LOCK_NB)) {
+            @fclose($fp);
+            return false;
+        }
+        return $fp;
+    }
+
+    private function releaseModuleLock($fp)
+    {
+        if (is_resource($fp)) {
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        }
     }
 
     /**
@@ -436,37 +546,48 @@ class Module extends Base
             }
         }
 
-        Db::startTrans();
+        $lock = $this->acquireModuleLock($module['name']);
+        if ($lock === false) {
+            $this->error = '该应用正在安装或卸载，请稍后重试';
+            return false;
+        }
+        if ($lock === null) {
+            $this->error = '无法创建安装锁，请检查 data 目录是否可写';
+            return false;
+        }
+
         try {
+            // 卸载 SQL 里含 DDL（DROP TABLE / DELETE），MySQL 遇到 DDL 会隐式提交，
+            // 用事务包住整段只会造成「失败可回滚」的假象。这里改为顺序执行：
+            // 任一步失败立即中止并提示重试——菜单清理与 uninstall.sql 本身都是幂等的
             $this->cleanMenus($module['name']);
             $this->cleanAuthRules($module['name']);
             $this->cleanAction($module['name']);
             $this->cleanActionLimit($module['name']);
 
             if ($withoutData == 1) {
-                //删除数据：执行 uninstall.sql 清理数据表
+                //删除数据：执行 uninstall.sql 清理数据表与框架注册
                 $uninstall_file = APP_PATH . $module['name'] . '/info/uninstall.sql';
                 if (file_exists($uninstall_file)) {
-                    //读取sql语句
-                    $uninstallSql = file_get_contents($uninstall_file);
-                    $uninstallSql = str_replace("\r", "", $uninstallSql);
-                    $uninstallSql = explode(";\n", $uninstallSql);
-
-                    //系统配置表前缀
-                    $prefix = config('database.connections.mysql.prefix');
-
-                    foreach ($uninstallSql as $value) {
-                        $value = trim($value);
-                        if (empty($value)) continue;
-
-                        //获取表名
-                        $name = preg_replace("/[\s\S]*DROP TABLE IF EXISTS `(\w+)`[\s\S]*/", "\\1", $value);
-                        //获取表前缀
-                        $orginal = preg_replace("/[\s\S]*DROP TABLE IF EXISTS `([a-zA-Z]+_)[\s\S]*/", "\\1", $value);
-                        //替换表前缀
-                        $value = str_replace(" `{$orginal}", " `{$prefix}", $value);
-
-                        Db::execute($value);
+                    // 旧实现按 ";\n" 粗切、只对 DROP TABLE 的首个表名做前缀改写，
+                    // DELETE FROM muucmf_crontab / muucmf_menu / muucmf_message_template* 一律原样执行，
+                    // 换前缀部署会打错表。改用统一执行器，所有 DML/DDL 的标识符都按前缀改写。
+                    $runner = new \app\common\lib\SqlRunner(\app\common\lib\SqlRunner::MODE_UNINSTALL, [
+                        'default_prefix' => 'muucmf_',
+                        'target_prefix'  => (string) config('database.connections.mysql.prefix'),
+                        'context'        => $module['name'],
+                    ]);
+                    $sqlResult = $runner->runFile($uninstall_file);
+                    if ($sqlResult['failed'] > 0) {
+                        $first = $sqlResult['errors'][0];
+                        throw new Exception(
+                            '卸载 SQL 失败 ' . $sqlResult['failed'] . ' 条：' . mb_substr((string) $first['msg'], 0, 200)
+                            . '（脚本幂等，修正后可重试）'
+                        );
+                    }
+                    if ($sqlResult['skipped'] > 0) {
+                        \think\facade\Log::warning('[module.uninstall] ' . $module['name']
+                            . ' 跳过 ' . $sqlResult['skipped'] . ' 条：' . (string) ($sqlResult['skips'][0]['reason'] ?? ''));
                     }
                 }
             }
@@ -475,12 +596,16 @@ class Module extends Base
                 \app\common\service\message\ModuleTemplateSeeder::purge($module['name']);
             }
 
-            Db::commit();
+            // 应用记录删除并入同一把锁：旧实现在控制器里删记录，模型成功但请求中断时
+            // 会留下「菜单已清、is_setup 仍为 1」的半卸载态，列表页仍显示已安装
+            $this->where('id', $id)->delete();
+
             return true;
         } catch (\Throwable $e) {
-            Db::rollback();
             $this->error = '卸载模块失败：' . $e->getMessage();
             return false;
+        } finally {
+            $this->releaseModuleLock($lock);
         }
     }
 

@@ -23,8 +23,6 @@ use think\facade\Db;
     const CACHE_TTL = 300;
     /** 云端不可达时的负缓存（秒），避免后台每个请求都重复重试 */
     const FAIL_CACHE_TTL = 60;
-    /** 应用框架标识 */
-    const FRAME = 't6';
     /** 单次批量上限，与云端接口约定一致 */
     const MAX_BATCH = 100;
     /** 系统内置应用，不参与云端判定 */
@@ -297,7 +295,21 @@ use think\facade\Db;
         }
 
         return 'module_cloud_versions_' . md5(
-            $host . '|' . self::FRAME . '|' . $fingerprint . '|' . implode(',', $names)
+            $host . '|' . self::frame() . '|' . $fingerprint . '|' . implode(',', $names)
         );
+    }
+
+    /**
+     * 本站点框架标识（t6 / t8）
+     *
+     * 历史实现把 t6 写成常量，t8 站点切过来后缓存键不变，5 分钟窗口内会
+     * 复用切换前的判定结果；改为每次读配置，非法值回落 t6。
+     *
+     * @return string
+     */
+    private static function frame(): string
+    {
+        $frame = (string) config('cloud.frame', 't6');
+        return in_array($frame, ['t6', 't8'], true) ? $frame : 't6';
     }
 }

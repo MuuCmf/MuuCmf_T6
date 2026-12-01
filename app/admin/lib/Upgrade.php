@@ -13,6 +13,14 @@ class Upgrade
     public $api;
 
     /**
+     * INSERT 主键判重缓存（表名 => 主键列数组）
+     *
+     * 升级 SQL 每次都会全量重放历史段，同一批菜单 INSERT 会反复撞主键；
+     * 这里缓存主键列，避免每条 INSERT 都查一次 information_schema。
+     */
+    private $insertPkCache = [];
+
+    /**
      * 框架包忽略名单的兜底副本
      *
      * 与 app\common\service\UpgradeIgnore::paths() 必须逐项一致（tests/tenant_upgrade_local.php 有断言）。
@@ -121,6 +129,81 @@ class Upgrade
     }
 
     /**
+     * @title 应用升级允许写入的路径前缀
+     * 应用包按约定只动三类目录：应用代码、应用静态资源、应用 H5 资源。
+     * 历史实现没有这层校验，清单里塞 `.env`、`runtime/` 或别的应用目录都能照写。
+     * @param string $app
+     * @return array
+     */
+    public function appPathPrefixes($app)
+    {
+        $safe = $this->safeAppName($app);
+        return [
+            'app/' . $safe . '/',
+            'public/static/' . $safe . '/',
+            'public/h5/' . $safe . '/',
+        ];
+    }
+
+    /**
+     * @title 判断某个路径是否允许被该应用写入
+     * 框架（system）包按原有规则覆盖站点根目录，不做前缀限制；
+     * 应用包一律拒绝框架关键文件（.env、config/*.php、vendor、runtime、data/version.ini 等），
+     * 并限定在应用自己的三个前缀内。
+     * @param string $app
+     * @param string $name 相对站点根的路径
+     * @return bool
+     */
+    public function isAppWritablePath($app, $name)
+    {
+        $name = ltrim(str_replace('\\', '/', trim((string) $name)), '/');
+        if ($name === '' || strpos($name, '..') !== false || preg_match('#^[a-zA-Z]:#', $name)) {
+            return false;
+        }
+        if ($app == 'system') {
+            // 框架包不能覆盖忽略名单（.env / config/database.php / data/version.ini 等）
+            return $this->checkIgnoreFile($name, 'system') === false;
+        }
+        if ($this->checkIgnoreFile($name, 'system') === true) {
+            return false;
+        }
+        foreach ($this->appPathPrefixes($app) as $prefix) {
+            if (strpos($name, $prefix) === 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @title 整份清单的路径归属校验
+     * 在 apply 开始前一次性检查，避免「先写了一半合法文件、再撞到越界文件」留下半升级状态。
+     * @param string $app
+     * @param array  $files 清单 [['name'=>..., 'md5'=>...], ...]
+     * @return bool
+     * @throws Exception 存在不属于该应用的路径时抛出
+     */
+    public function assertApplyPaths($app, array $files)
+    {
+        if ($app == 'system') {
+            return true;
+        }
+        $bad = [];
+        foreach ($files as $file) {
+            $name = (string) ($file['name'] ?? '');
+            if (!$this->isAppWritablePath($app, $name)) {
+                $bad[] = $name === '' ? '(空路径)' : $name;
+            }
+        }
+        if (!empty($bad)) {
+            $preview = implode('、', array_slice($bad, 0, 3));
+            throw new Exception('升级包内含不属于该应用的路径（' . $preview
+                . (count($bad) > 3 ? ' 等 ' . count($bad) . ' 个' : '') . '），已拒绝执行');
+        }
+        return true;
+    }
+
+    /**
      * @title下载远端文件
      * @param array $params  参数
      * @param string $save_path 保存路径
@@ -162,22 +245,29 @@ class Upgrade
             ]);
             throw new Exception($error);
         }
-        if ($response['content_type'] != 'application/octet-stream') {
-            $error = json_decode($data, true);
-            $this->log($params['app_name'] ?? 'system', $params['version'] ?? '', 'error', '云端返回异常', [
-                'file' => $save_path,
-                'msg'  => (string) ($error['msg'] ?? ''),
-            ]);
-            throw new Exception($error['msg'] ?? '云端返回异常', (int) ($error['code'] ?? 0));
-        }
-
+        $log_app = $params['app_name'] ?? 'system';
+        $log_version = $params['version'] ?? '';
         // 写盘前复验内容 md5：清单下发的 md5 是唯一完整性锚点，不复验则换包无从发现
         $expect_md5 = strtolower((string) ($params['md5'] ?? ''));
-        if ($expect_md5 !== '' && md5((string) $data) !== $expect_md5) {
-            $this->log($params['app_name'] ?? 'system', $params['version'] ?? '', 'error', '下载文件 md5 校验失败', [
-                'file' => $save_path,
-            ]);
-            throw new Exception('下载文件校验失败，已丢弃');
+        $md5_ok = $expect_md5 !== '' && md5((string) $data) === $expect_md5;
+        if (!$md5_ok) {
+            // 不是二进制流：几乎一定是云端错误响应（JSON），把云端 msg 抛给用户
+            if (!$this->isBinaryContentType((string) ($response['content_type'] ?? ''))) {
+                $error = json_decode($data, true);
+                $msg = is_array($error) && isset($error['msg']) ? (string) $error['msg'] : '云端返回异常';
+                $this->log($log_app, $log_version, 'error', '云端返回异常', [
+                    'file' => $save_path,
+                    'msg'  => $msg,
+                ]);
+                throw new Exception($msg, (int) (is_array($error) ? ($error['code'] ?? 0) : 0));
+            }
+            // 二进制流但 md5 不符：换包或被截断
+            if ($expect_md5 !== '') {
+                $this->log($log_app, $log_version, 'error', '下载文件 md5 校验失败', [
+                    'file' => $save_path,
+                ]);
+                throw new Exception('下载文件校验失败，已丢弃');
+            }
         }
 
         // 只写暂存区：下载阶段不触碰运行目录，备份与替换统一在 apply 阶段完成
@@ -197,6 +287,36 @@ class Upgrade
             'md5'  => $expect_md5,
         ]);
         return $save_path;
+    }
+
+    /**
+     * 响应是否为二进制流
+     *
+     * 旧实现用 `content_type != 'application/octet-stream'` 精确等值判断，
+     * CDN 追加 charset 或改用 x-download / force-download 时会被判成失败。
+     * 这里按前缀匹配常见变体；真正的完整性仍由 md5 保证。
+     *
+     * @param string $content_type
+     * @return bool
+     */
+    protected function isBinaryContentType($content_type)
+    {
+        $ct = strtolower(trim((string) $content_type));
+        if ($ct === '') {
+            return false;
+        }
+        foreach ([
+            'application/octet-stream',
+            'binary/octet-stream',
+            'application/x-download',
+            'application/force-download',
+            'application/download',
+        ] as $type) {
+            if (strpos($ct, $type) === 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -711,17 +831,26 @@ class Upgrade
         $blockers = [];
         $warnings = [];
 
-        foreach (['zip', 'curl', 'pdo_mysql', 'mbstring', 'json', 'openssl'] as $ext) {
+        // 在线升级全程按文件下载，不解压任何压缩包，zip 不是升级的硬依赖：
+        // 强制阻断会把精简环境误拦在门外（zip 只在云端打包/小程序上传时用到）
+        foreach (['curl', 'pdo_mysql', 'mbstring', 'json', 'openssl'] as $ext) {
             if (!extension_loaded($ext)) {
                 $blockers[] = '缺少 PHP 扩展：' . $ext;
             }
+        }
+        if (!extension_loaded('zip')) {
+            $warnings[] = '缺少 PHP 扩展：zip，不影响在线升级，但云端打包/小程序上传功能不可用';
         }
         if (version_compare(PHP_VERSION, '7.4.0', '<')) {
             $blockers[] = 'PHP 版本过低（当前 ' . PHP_VERSION . '），至少需要 7.4';
         }
 
         $writable = [root_path(), root_path() . 'data/', root_path() . 'public/'];
-        if ($app != 'system') {
+        if ($app == 'system') {
+            // 系统包会在 app/ 下批量替换框架代码，只查根目录/data/public 不够，
+            // 否则预检通过、替换阶段才批量失败，最后只能整体回滚
+            $writable[] = root_path() . 'app/';
+        } else {
             $writable[] = root_path() . 'app/' . $app . '/';
         }
         foreach ($writable as $dir) {
@@ -876,6 +1005,10 @@ class Upgrade
             'apply_cursor' => (int) ($state['apply_cursor'] ?? 0),
             'apply_failed' => $state['apply_failed'] ?? [],
             'updated_at'   => $state['updated_at'] ?? 0,
+            // 文件已就绪但云端版本号取不到时置 true：前端据此提供「补写版本号」入口，
+            // 而不是让用户以为升级还差一步、反复重跑整个替换流程
+            'version_pending' => !empty($state['version_pending']),
+            'version_written' => (string) ($state['version_written'] ?? ''),
         ];
     }
 
@@ -896,6 +1029,10 @@ class Upgrade
         }
         if ($this->checkIgnoreFile($name, $app) === true) {
             return 'ignored';
+        }
+        // 应用包只能写自己的目录：状态文件同样不可信任，越界直接判失败而不是静默跳过
+        if ($app != 'system' && !$this->isAppWritablePath($app, $name)) {
+            throw new Exception('升级文件不属于该应用：' . $name);
         }
 
         $target = root_path() . $name;
@@ -978,6 +1115,11 @@ class Upgrade
             $name = (string) ($item['name'] ?? '');
             $expected = strtolower((string) ($item['md5'] ?? ''));
             if ($name === '' || $expected === '') {
+                continue;
+            }
+            // 忽略名单里的文件（.env、config/database.php 等）本就不会被替换，
+            // 若云端清单混入这些文件，收尾会永远校验不一致 → 升级卡死、回滚还删文件
+            if ($this->checkIgnoreFile($name, $app)) {
                 continue;
             }
             $target = root_path() . $name;
@@ -1282,8 +1424,18 @@ class Upgrade
                                 $ddl_tables[$table] = true;
                             }
                         } catch (\Throwable $e) {
+                            $msg = (string) $e->getMessage();
+                            // 期望内的幂等冲突（重复写入 / 重复结构 / 删除不存在的对象）计为跳过，
+                            // 否则跨版本重放会稳定产出一批固定失败，真错误被淹没在噪声里
+                            if ($this->isIdempotentSqlError($msg, $s)) {
+                                $skipped++;
+                                $this->log($app, $log_version, 'sql', '跳过 SQL：' . $msg, [
+                                    'sql' => mb_substr($s, 0, 300),
+                                ]);
+                                continue;
+                            }
                             // 保持“单条失败继续执行”的既有语义，但把失败语句暴露给前端与日志
-                            $errors[] = ['sql' => $s, 'msg' => $e->getMessage()];
+                            $errors[] = ['sql' => $s, 'msg' => $msg];
                             trace('upgrade sql failed: ' . $e->getMessage() . ' | ' . $s, 'error');
                             $this->log($app, $log_version, 'error', 'SQL 执行失败：' . $e->getMessage(), [
                                 'sql' => mb_substr($s, 0, 300),
@@ -1316,6 +1468,39 @@ class Upgrade
         }
 
         return ['executed' => $executed, 'skipped' => $skipped, 'errors' => $errors];
+    }
+
+    /**
+     * 判断 SQL 失败是否属于「预期内的幂等冲突」
+     *
+     * 升级 SQL 按版本累积存放、每次升级全量重放，重复写入/重复加列加索引/删除已不存在的对象
+     * 都属正常路径，不应计入失败清单，否则失败基线会淹没真正的错误。
+     */
+    private function isIdempotentSqlError($message, $sql = '')
+    {
+        $message = (string) $message;
+        if ($message === '') {
+            return false;
+        }
+        $sql = ltrim($this->stripLeadingComments($sql));
+
+        // 重复数据：只有 INSERT 视为幂等；UPDATE 撞唯一键说明预期更新未生效，仍需上报
+        if (preg_match('/Duplicate entry/i', $message)) {
+            return (bool) preg_match('/^INSERT\s/i', $sql);
+        }
+        // 重复结构：重复列/重复索引/表已存在
+        if (preg_match('/Duplicate column name|Duplicate key name|already exists/i', $message)) {
+            return true;
+        }
+        // 删除不存在的列/索引/约束
+        if (preg_match("/Check that column\\/key exists|Can't DROP/i", $message)) {
+            return true;
+        }
+        // 仅 DROP TABLE 的「表不存在」是幂等的；ALTER/SELECT 目标表缺失必须上报
+        if (preg_match("/Unknown table|doesn't exist|does not exist/i", $message) && preg_match('/^DROP\s+TABLE/i', $sql)) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -1390,10 +1575,22 @@ class Upgrade
         if ($sql === '') {
             return '空语句';
         }
-        if (strpos($sql, '--') === 0 || strpos($sql, '#') === 0 || strpos($sql, '/*') === 0) {
-            return null;
+        // 历史实现遇到以注释开头的语句直接返回 null，导致 upgrade.sql 里「注释 + SQL」的语句
+        // 整体绕过所有存在性判断（实测 1179 条语句中 247 条带前导注释，其中 70 条 ALTER）。
+        // 这里先剥掉前导注释再判断，纯注释片段按空语句计入跳过。
+        $sql = $this->stripLeadingComments($sql);
+        if ($sql === '') {
+            return '空语句';
         }
         $flat = preg_replace('/\s+/', ' ', $sql);
+
+        // 数据写入的幂等守卫：跨版本重放的 INSERT 会稳定撞主键/唯一键。
+        // 纯 VALUES 形态按主键判重，已存在时按「记录已存在」跳过（语义等同 INSERT IGNORE）；
+        // 无法可靠解析的形态（INSERT SELECT / ON DUPLICATE / 主键值含函数）返回 null 交给数据库。
+        $insert_reason = $this->insertSkipReason($sql);
+        if ($insert_reason !== null) {
+            return $insert_reason;
+        }
 
         if (preg_match('/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([`\w.]+)/i', $flat, $m)) {
             return $this->tableExists($m[1]) === true ? '数据表已存在' : null;
@@ -1457,6 +1654,316 @@ class Upgrade
         }
 
         return null;
+    }
+
+    /**
+     * 剥离语句前导空白与注释（-- / # / 块注释）
+     *
+     * 只剥前导注释，不碰语句内部注释，避免破坏 SQL 字面量。
+     */
+    private function stripLeadingComments($sql)
+    {
+        $sql = (string) $sql;
+        while (true) {
+            $sql = ltrim($sql, " \t\r\n");
+            if ($sql === '') {
+                return '';
+            }
+            if (substr($sql, 0, 2) === '--' || $sql[0] === '#') {
+                $pos = strpos($sql, "\n");
+                if ($pos === false) {
+                    return '';
+                }
+                $sql = substr($sql, $pos + 1);
+                continue;
+            }
+            if (substr($sql, 0, 2) === '/*') {
+                $pos = strpos($sql, '*/');
+                if ($pos === false) {
+                    return '';
+                }
+                $sql = substr($sql, $pos + 2);
+                continue;
+            }
+            return $sql;
+        }
+    }
+
+    /**
+     * INSERT 判重：全部行都已在库时返回「记录已存在」
+     *
+     * @param string $sql
+     * @return string|null null 表示无法判断，交给数据库执行
+     */
+    private function insertSkipReason($sql)
+    {
+        $parts = $this->parseInsertParts($sql);
+        if ($parts === null) {
+            return null;
+        }
+        [$table, $columns, $rows] = $parts;
+        if ($rows === []) {
+            return null;
+        }
+        $pk = $this->primaryColumns($table);
+        if (empty($pk)) {
+            return null;
+        }
+
+        $positions = [];
+        $lower_columns = array_map('strtolower', $columns);
+        foreach ($pk as $col) {
+            $idx = array_search(strtolower($col), $lower_columns, true);
+            if ($idx === false) {
+                // 主键列不在插入列清单里（可能依赖默认值/自增），无法逐行判重
+                return null;
+            }
+            $positions[] = [$col, $idx];
+        }
+
+        foreach ($rows as $values) {
+            foreach ($positions as [$col, $idx]) {
+                $value = $this->sqlLiteralValue($values[$idx] ?? null);
+                if ($value === null) {
+                    return null;
+                }
+                $exists = $this->insertRowExists($table, $col, $value);
+                if ($exists === null) {
+                    return null;
+                }
+                if ($exists === false) {
+                    return null;
+                }
+            }
+        }
+
+        return '记录已存在';
+    }
+
+    /**
+     * 解析纯 VALUES 形态的 INSERT
+     *
+     * @return array|null [表名, 列名数组, 每行列值原文数组]；非纯 VALUES 或无法解析返回 null
+     */
+    private function parseInsertParts($sql)
+    {
+        $sql = (string) $sql;
+        if (!preg_match('/^INSERT\s+INTO\s+`?([A-Za-z0-9_]+)`?\s*(?:\(([^)]*)\))\s*VALUES\s*(.+)$/is', $sql, $m)) {
+            return null;
+        }
+        $table = $m[1];
+
+        $columns = [];
+        foreach (explode(',', $m[2]) as $col) {
+            $col = trim(str_replace('`', '', trim($col)));
+            if ($col === '') {
+                return null;
+            }
+            $columns[] = $col;
+        }
+
+        $rows = $this->splitValueRows($m[3]);
+        if ($rows === false) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $row = trim($row);
+            if ($row === '' || $row[0] !== '(' || substr($row, -1) !== ')') {
+                return null;
+            }
+            $out[] = $this->splitTopLevel(trim(substr($row, 1, -1)));
+        }
+
+        return [$table, $columns, $out];
+    }
+
+    /**
+     * 切出 VALUES 里的每个 (...) 行；解析失败返回 false
+     */
+    private function splitValueRows($str)
+    {
+        $rows = [];
+        $current = '';
+        $depth = 0;
+        $quote = '';
+        $len = strlen((string) $str);
+        for ($i = 0; $i < $len; $i++) {
+            $char = $str[$i];
+            if ($quote !== '') {
+                $current .= $char;
+                if ($char === '\\' && $i + 1 < $len) {
+                    $current .= $str[$i + 1];
+                    $i++;
+                    continue;
+                }
+                if ($char === $quote) {
+                    $quote = '';
+                }
+                continue;
+            }
+            if ($char === "'" || $char === '"' || $char === '`') {
+                $quote = $char;
+                $current .= $char;
+                continue;
+            }
+            if ($char === '(') {
+                $depth++;
+                $current .= $char;
+                continue;
+            }
+            if ($char === ')') {
+                $depth--;
+                if ($depth < 0) {
+                    return false;
+                }
+                $current .= $char;
+                if ($depth === 0) {
+                    $rows[] = trim($current);
+                    $current = '';
+                }
+                continue;
+            }
+            if ($depth > 0) {
+                $current .= $char;
+            }
+        }
+        if (trim($current) !== '' || $depth !== 0) {
+            return false;
+        }
+        return $rows;
+    }
+
+    /**
+     * 按顶层逗号拆分一行值（忽略引号与括号内的逗号）
+     */
+    private function splitTopLevel($str)
+    {
+        $items = [];
+        $current = '';
+        $depth = 0;
+        $quote = '';
+        $len = strlen((string) $str);
+        for ($i = 0; $i < $len; $i++) {
+            $char = $str[$i];
+            if ($quote !== '') {
+                $current .= $char;
+                if ($char === '\\' && $i + 1 < $len) {
+                    $current .= $str[$i + 1];
+                    $i++;
+                    continue;
+                }
+                if ($char === $quote) {
+                    $quote = '';
+                }
+                continue;
+            }
+            if ($char === "'" || $char === '"' || $char === '`') {
+                $quote = $char;
+                $current .= $char;
+                continue;
+            }
+            if ($char === '(') {
+                $depth++;
+                $current .= $char;
+                continue;
+            }
+            if ($char === ')') {
+                $depth--;
+                $current .= $char;
+                continue;
+            }
+            if ($char === ',' && $depth === 0) {
+                $items[] = trim($current);
+                $current = '';
+                continue;
+            }
+            $current .= $char;
+        }
+        $items[] = trim($current);
+        return $items;
+    }
+
+    /**
+     * 把值原文还原为可用于 WHERE 比较的字面量；非字面量返回 null
+     */
+    private function sqlLiteralValue($token)
+    {
+        if ($token === null) {
+            return null;
+        }
+        $token = trim((string) $token);
+        if ($token === '' || strtoupper($token) === 'NULL') {
+            return null;
+        }
+        $first = $token[0];
+        $last = substr($token, -1);
+        if (($first === "'" && $last === "'") || ($first === '"' && $last === '"')) {
+            $inner = substr($token, 1, -1);
+            $inner = str_replace(["\\'", "''"], "'", $inner);
+            $inner = str_replace('\\"', '"', $inner);
+            return $inner;
+        }
+        if (preg_match('/^-?\d+$/', $token)) {
+            return (int) $token;
+        }
+        if (preg_match('/^0x[0-9a-f]+$/i', $token)) {
+            return hexdec(substr($token, 2));
+        }
+        return null;
+    }
+
+    /**
+     * 读取表主键列；无法判断返回空数组
+     */
+    private function primaryColumns($table)
+    {
+        $table = (string) $table;
+        if (isset($this->insertPkCache[$table])) {
+            return $this->insertPkCache[$table];
+        }
+        $this->insertPkCache[$table] = [];
+        try {
+            [$database, $names] = $this->resolveTableLookup($table);
+            foreach ($names as $name) {
+                $rows = Db::query(
+                    "SELECT column_name FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND column_key = 'PRI' ORDER BY ordinal_position",
+                    [$database, $name]
+                );
+                if (!empty($rows)) {
+                    $cols = [];
+                    foreach ($rows as $row) {
+                        $cols[] = (string) $row['column_name'];
+                    }
+                    $this->insertPkCache[$table] = $cols;
+                    return $cols;
+                }
+            }
+        } catch (\Throwable $e) {
+            return [];
+        }
+        return [];
+    }
+
+    /**
+     * 主键值是否已存在；查询失败返回 null（表示无法判断）
+     */
+    private function insertRowExists($table, $column, $value)
+    {
+        try {
+            [$database, $names] = $this->resolveTableLookup($table);
+            $column = preg_replace('/[^A-Za-z0-9_]/', '', (string) $column);
+            foreach ($names as $name) {
+                $rows = Db::query("SELECT COUNT(*) AS c FROM `{$name}` WHERE `{$column}` = ? LIMIT 1", [$value]);
+                if (!empty($rows[0]['c'])) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (\Throwable $e) {
+            return null;
+        }
     }
 
     /**

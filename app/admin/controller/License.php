@@ -274,9 +274,12 @@ class License extends Admin
         if ($appName !== '') {
             try {
                 $appSig = CloudSignature::make($secret, $domain, 'authorization.app', $appName);
+                // frame 由 CloudSignature::make() 按 config('cloud.frame') 一并写入 $appSig，
+                // 这里不能再摆一个写死的 't6'（array_merge 会把签名里的 frame 当成唯一来源，
+                // 但字面量留在代码里会让阅读者误以为 t8 站点仍按 t6 验签）
                 $appRaw = curl_request(
                     config('cloud.api') . 'authorization/app',
-                    array_merge(['app_name' => $appName, 'frame' => 't6'], $appSig)
+                    array_merge(['app_name' => $appName], $appSig)
                 );
                 $appRes = json_decode((string) $appRaw, true);
             } catch (\Throwable $e) {
