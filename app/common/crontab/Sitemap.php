@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace app\common\crontab;
 
 use app\common\model\CrontabLog;
+use app\common\service\CrontabLock;
 use app\common\service\Sitemap as SitemapService;
 
 /**
@@ -25,6 +26,19 @@ class Sitemap
      */
     public function handle(int $shopid, int $task_id)
     {
+        // 任务级互斥：两个节点同时生成会互相覆盖 public/sitemap.xml，写出半截文件
+        $lockKey = 'sitemap_' . $shopid;
+        $lock    = CrontabLock::acquire($lockKey);
+        if ($lock === false) {
+            CrontabLog::addLog([
+                'shopid'      => $shopid,
+                'cid'         => $task_id,
+                'description' => '任务锁被占用（其它节点正在生成），本轮跳过',
+            ]);
+
+            return true;
+        }
+
         try {
             $result = (new SitemapService())->publish();
 
@@ -44,6 +58,10 @@ class Sitemap
                 'status'      => 0,
             ]);
             return false;
+        } finally {
+            if ($lock === true) {
+                CrontabLock::release($lockKey);
+            }
         }
     }
 }

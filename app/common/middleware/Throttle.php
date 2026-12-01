@@ -147,7 +147,9 @@ class Throttle
                 return $uid > 0 ? (string) $uid : '';
 
             case 'ip':
-                $ip = (string) $request->ip();
+                // 取真实客户端 IP：nginx 前置 CDN/LB 时 REMOTE_ADDR 是代理地址，
+                // 直接用 request()->ip() 会让所有访客共用一个限流桶（见 common.php: client_ip）
+                $ip = client_ip($request);
 
                 return $ip !== '' ? md5($ip) : '';
 

@@ -16,7 +16,8 @@ class CheckBanIp
             return $next($request);
         }
 
-        $ip = $request->ip();
+        // 取真实客户端 IP；前置 CDN/LB 时 REMOTE_ADDR 是代理地址，用它判断封禁会误伤全部访客
+        $ip = client_ip($request);
         if (!$ip) {
             return $next($request);
         }

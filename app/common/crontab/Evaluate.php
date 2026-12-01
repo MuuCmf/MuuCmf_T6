@@ -6,6 +6,7 @@ use app\common\model\CrontabLog;
 use app\common\model\Orders as OrdersModel;
 use app\common\model\Evaluate as EvaluateModel;
 use app\common\service\aftersale\RefundStatus;
+use app\common\service\CrontabLock;
 use think\Exception;
 use think\facade\Db;
 
@@ -29,6 +30,20 @@ class Evaluate
      */
     public function handle(int $shopid, int $task_id)
     {
+        // 任务级互斥：两个节点会各自选中同一批 evaluate=0 的订单，
+        // insertAll 不去重 → 同一订单写出两条默认好评
+        $lockKey = 'evaluate_' . $shopid;
+        $lock    = CrontabLock::acquire($lockKey);
+        if ($lock === false) {
+            CrontabLog::addLog([
+                'shopid'      => $shopid,
+                'cid'         => $task_id,
+                'description' => '任务锁被占用（其它节点正在执行），本轮跳过',
+            ]);
+
+            return true;
+        }
+
         Db::startTrans();
         try {
             //查询需要完成的订单
@@ -121,6 +136,10 @@ class Evaluate
                 'status'        =>  0
             ]);
             return false;
+        } finally {
+            if ($lock === true) {
+                CrontabLock::release($lockKey);
+            }
         }
     }
 }

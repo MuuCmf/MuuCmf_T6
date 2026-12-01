@@ -6,6 +6,7 @@ use think\facade\Db;
 use think\facade\Log;
 use app\common\model\MessageRecord;
 use app\common\model\MessageTask;
+use app\common\service\CrontabLock;
 use app\common\service\message\ChannelConfigProvider;
 
 /**
@@ -37,7 +38,23 @@ class MessageClean
      */
     public function handle(int $shopid = 0, int $task_id = 0)
     {
-        return $this->execute();
+        // 任务级互斥：清理是分批 DELETE，两个节点并发执行会互相撞锁、放大死锁概率；
+        // 删除本身按时间条件幂等，所以拿不到锁时直接跳过本轮即可
+        $lockKey = 'message_clean_' . $shopid;
+        $lock    = CrontabLock::acquire($lockKey);
+        if ($lock === false) {
+            Log::info('[message] clean cron skipped: 任务锁被其它节点占用');
+
+            return true;
+        }
+
+        try {
+            return $this->execute();
+        } finally {
+            if ($lock === true) {
+                CrontabLock::release($lockKey);
+            }
+        }
     }
 
     /**

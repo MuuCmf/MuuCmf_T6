@@ -723,6 +723,53 @@ if (!function_exists('is_internal_host')) {
     }
 }
 
+if (!function_exists('client_ip')) {
+    /**
+     * 真实客户端 IP（限流、封禁、审计用）
+     *
+     * 与 request()->ip() 的区别只是取值口径：
+     *   request()->ip() 只认 REMOTE_ADDR（直连对端），前面挂了 CDN/负载均衡时拿到的是那一层的地址，
+     *   按 IP 限流会退化成"全站共用一个桶"，封禁也会误伤全部访客。
+     *   client_ip() 在"直连对端是内网地址"时优先采信 nginx 写入的 X-Real-IP。
+     *
+     * 安全性：公网客户端无法把自己的 REMOTE_ADDR 变成内网地址，所以外部伪造 X-Real-IP 不生效；
+     * 只有在内网（容器网络/自建 LB）里才能伪造，那种前提已属内网失守。
+     *
+     * 注意：不要用它替换 Cloud::authCode() / request()->ip() 的授权口径——
+     * 授权是按 host()|ip() 锁定的，改了会打断已有站点授权。
+     *
+     * @param \think\Request|null $request
+     * @return string 取不到时返回空串
+     */
+    function client_ip($request = null)
+    {
+        $request = $request ?: request();
+        $peer    = trim((string) $request->server('REMOTE_ADDR', ''));
+
+        // 对端不是内网（即没走可信代理）时，不采信任何转发头
+        if ($peer === '' || !is_internal_host($peer)) {
+            return $peer;
+        }
+
+        $real = trim((string) $request->server('HTTP_X_REAL_IP', ''));
+        if ($real !== '' && filter_var($real, FILTER_VALIDATE_IP) !== false) {
+            return $real;
+        }
+
+        // 兼容上游只带 X-Forwarded-For 的情况：取最右一跳（最靠近本站、最难伪造的那一跳）
+        $xff = (string) $request->server('HTTP_X_FORWARDED_FOR', '');
+        if ($xff !== '') {
+            $hops = array_map('trim', explode(',', $xff));
+            $last = end($hops);
+            if ($last !== '' && filter_var($last, FILTER_VALIDATE_IP) !== false) {
+                return $last;
+            }
+        }
+
+        return $peer;
+    }
+}
+
 if (!function_exists('is_module_installed')) {
 
     /**

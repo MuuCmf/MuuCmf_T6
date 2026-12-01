@@ -5,6 +5,7 @@ namespace app\common\crontab;
 use think\facade\Cache;
 use think\facade\Log;
 use app\common\model\CrontabLog;
+use app\common\service\CrontabLock;
 use app\common\service\aftersale\RefundCenter;
 
 /**
@@ -50,6 +51,19 @@ class Refund
      */
     public function handle(int $shopid, int $task_id)
     {
+        // 任务级互斥：多节点/多副本同时执行会让退款单据被重复关闭、重复回置
+        $lockKey = 'refund_' . $shopid;
+        $lock    = CrontabLock::acquire($lockKey);
+        if ($lock === false) {
+            CrontabLog::addLog([
+                'shopid'      => $shopid,
+                'cid'         => $task_id,
+                'description' => '任务锁被占用（其它节点正在执行），本轮跳过',
+            ]);
+
+            return true;
+        }
+
         try {
             $hours = self::AUDIT_EXPIRE_HOURS;
             $closed = RefundCenter::closeExpired($hours, 200, $shopid);
@@ -125,6 +139,11 @@ class Refund
                 'status'      => 0,
             ]);
             return false;
+        } finally {
+            // 只有真正拿到锁才释放，降级放行（null）时不能误释放别人的锁
+            if ($lock === true) {
+                CrontabLock::release($lockKey);
+            }
         }
     }
 }
