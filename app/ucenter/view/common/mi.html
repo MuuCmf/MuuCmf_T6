@@ -71,7 +71,7 @@
                         {if condition="check_verify_open('reset')"}
                         <div class="form-group row clearfix">
                             <div class="col-xs-8">
-                                <input type="text" id="verifyCode" class="form-control new-input" placeholder="验证码" nullmsg="请填写验证码" datatype="*5-5" name="captcha">
+                                <input type="text" id="verifyCode" class="form-control new-input" placeholder="验证码" nullmsg="请填写验证码" datatype="*4-4" name="captcha">
                             </div>
                             <div class="col-xs-4 lg_lf_fm_verify">
                                 <img class="verifyimg reloadverify img-responsive" alt="点击切换" src="{:captcha_src()}" style="cursor:pointer; height:45px">
@@ -148,30 +148,43 @@
     });
 
     $(function () {
-        // 获取验证码
+        // 获取验证码：每次点击都先完成滑块验证
         $("[data-role='getVerify']").click(function () {
             var $this = $(this);
             var url = $this.data('url');
-            toast.showLoading();
             var account = $this.parents('.tab-pane').find('[name="account"]').val();
             var type = $this.data('type');
-            
-            $.post(url, {
-                account: account, 
-                type: type, 
-            }, function (res) {
-                toast.hideLoading();
-                if (res.code == 200) {
-                    DecTime.obj = $this
-                    DecTime.time = "{:config('extend.SMS_RESEND')}";
-                    $this.attr('disabled',true)
-                    DecTime.dec_time();
-                    toast.success(res.msg);
-                }else{
-                    toast.error(res.msg);
+
+            if (!account) {
+                toast.error('请输入账号');
+                return;
+            }
+
+            SliderCaptcha.open({
+                scene: 'reset',
+                challengeUrl: "{:url('api/verify/challenge')}",
+                verifyUrl: "{:url('api/verify/challenge_verify')}",
+                onSuccess: function (ticket) {
+                    toast.showLoading();
+                    $.post(url, {
+                        account: account,
+                        type: type,
+                        scene: 'reset',
+                        captcha_ticket: ticket
+                    }, function (res) {
+                        toast.hideLoading();
+                        if (res.code == 200) {
+                            DecTime.obj = $this
+                            DecTime.time = "{:config('extend.SMS_RESEND')}";
+                            $this.attr('disabled', true)
+                            DecTime.dec_time();
+                            toast.success(res.msg);
+                        } else {
+                            toast.error(res.msg);
+                        }
+                    })
                 }
-                
-            })
+            });
         })
     })
 

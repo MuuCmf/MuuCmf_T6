@@ -32,6 +32,12 @@ class RateLimiter
     {
         try {
             $store = self::store();
+
+            // Redis 走原子自增，避免并发下的"读-改-写"把并发请求都放行
+            if ($store instanceof \think\cache\driver\Redis) {
+                return self::attemptAtomic($store, $key, $max, $ttl);
+            }
+
             $count = (int) $store->get($key, 0);
 
             if ($count >= $max) {
@@ -47,6 +53,41 @@ class RateLimiter
 
             return ['allowed' => $failOpen, 'count' => 0, 'retry_after' => 0];
         }
+    }
+
+    /**
+     * Redis 原子计数
+     *
+     * 先 INCR 再判断：并发请求各自拿到唯一序号，不会同时读到同一个旧值。
+     * 计数首次创建时才设置过期时间，保证是固定窗口而不是滑动窗口。
+     *
+     * @param \think\cache\driver\Redis $store   缓存驱动
+     * @param string                    $key     计数键
+     * @param int                       $max     窗口内最大次数
+     * @param int                       $ttl     窗口秒数
+     * @return array{allowed:bool,count:int,retry_after:int}
+     */
+    protected static function attemptAtomic($store, string $key, int $max, int $ttl): array
+    {
+        $count = (int) $store->inc($key);
+
+        if (1 === $count) {
+            // 首次写入时补过期时间，防止进程中断导致键永不过期
+            try {
+                $store->handler()->expire($store->getCacheKey($key), $ttl);
+            } catch (\Throwable $e) {
+                $store->delete($key);
+                trace('rate_limiter expire failed: ' . $e->getMessage(), 'error');
+
+                return ['allowed' => true, 'count' => 0, 'retry_after' => 0];
+            }
+        }
+
+        return [
+            'allowed'     => $count <= $max,
+            'count'       => $count,
+            'retry_after' => $count <= $max ? 0 : max(1, $ttl),
+        ];
     }
 
     /**

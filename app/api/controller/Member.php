@@ -125,7 +125,7 @@ class Member extends Api
             if (($type == 'mobile') || $type == 'email') {
                 $verifyModel = new Verify();
                 if (!$verifyModel->checkVerify($account, $type, $verify)) {
-                    return $this->error('验证码错误');
+                    return $this->error($verifyModel->error ?: '验证码错误');
                 }
             }
 
@@ -271,7 +271,7 @@ class Member extends Api
             $verifyModel = new Verify();
             $ret = $verifyModel->checkVerify($account, $type, $verify, 0);
             if (!$ret) { //验证码错误
-                return $this->error('验证码错误');
+                return $this->error($verifyModel->error ?: '验证码错误');
             }
             $resend_time =  config('extend.SMS_RESEND');
             if (time() > session('verify_time') + $resend_time) { //验证超时
@@ -421,7 +421,7 @@ class Member extends Api
             if (($type == 'mobile') || $type == 'email') {
                 $verifyModel = new Verify();
                 if (!$verifyModel->checkVerify($account, $type, $verify)) {
-                    return $this->error('验证码错误');
+                    return $this->error($verifyModel->error ?: '验证码错误');
                 }
             }
             if ($type == 'mobile') {

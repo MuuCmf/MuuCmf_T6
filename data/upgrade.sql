@@ -1091,4 +1091,45 @@ INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, 
 ('A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D', '任务归档', 'B5D2E3F4-0516-4B27-9C38-D4E9FA0B2134', 9, 'admin/messagecenter/taskarchive', 1, 0, '', '消息中心', 0, '', 'admin'),
 ('B2C3D4E5-F6A7-4B8C-9D0E-1F2A3B4C5D6E', '任务恢复', 'B5D2E3F4-0516-4B27-9C38-D4E9FA0B2134', 10, 'admin/messagecenter/taskrestore', 1, 0, '', '消息中心', 0, '', 'admin');
 
+-- ============================================================
+-- 图形验证码 / 验证码发送滑块验证 配置项
+-- 生成日期：2026-12-01
+-- 兼容：MySQL 5.7 / 8.0；可重复执行（幂等）
+-- 说明：1) 明确“图形验证码”语义，避免只写“验证码”产生歧义
+--       2) 新增「验证码发送滑块验证」开关（用户分组）
+-- ============================================================
+
+-- 1. 图形验证码相关配置项文字描述
+UPDATE `muucmf_config`
+SET `title` = '图形验证码',
+    `remark` = '登录、注册、密码重置时是否显示图形验证码'
+WHERE `name` = 'VERIFY_OPEN';
+
+UPDATE `muucmf_config`
+SET `title` = '图形验证码类型',
+    `remark` = '图形验证码的类型（中文/英文/数字/英文+数字）'
+WHERE `name` = 'VERIFY_TYPE';
+
+-- 2. 图形验证码默认开启注册/登录/密码重置（仅空值时补默认，不覆盖后台已有配置）
+UPDATE `muucmf_config`
+SET `value` = 'reg,login,reset'
+WHERE `name` = 'VERIFY_OPEN' AND (`value` IS NULL OR `value` = '');
+
+-- 3. 新增「验证码发送滑块验证」开关（用户分组，默认开启）
+INSERT IGNORE INTO `muucmf_config`
+  (`name`, `type`, `title`, `group`, `extra`, `remark`, `create_time`, `update_time`, `status`, `value`, `sort`)
+VALUES
+('SLIDER_ENABLED', 'radio', '验证码发送滑块验证', '3', '1:开启\r\n0:关闭', '开启后点击「获取验证码」需先完成滑块验证', UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), 1, '1', 2);
+
+-- 已存在时同步定义，保证重复执行后与 install.sql 一致（不覆盖管理员填写的 value）
+UPDATE `muucmf_config`
+SET `type` = 'radio',
+    `title` = '验证码发送滑块验证',
+    `group` = '3',
+    `extra` = '1:开启\r\n0:关闭',
+    `remark` = '开启后点击「获取验证码」需先完成滑块验证',
+    `status` = 1,
+    `sort` = 2
+WHERE `name` = 'SLIDER_ENABLED';
+
 

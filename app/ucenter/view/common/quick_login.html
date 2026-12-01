@@ -38,7 +38,7 @@
                     </div>
                     {if check_verify_open('login')}
                     <div class="login-group captcha-img">
-                        <input type="text"  class="login-input" placeholder="验证码" datatype="*5-5" name="captcha" autocomplete="off">
+                        <input type="text"  class="login-input" placeholder="验证码" datatype="*4-4" name="captcha" autocomplete="off">
                         <img class="verifyimg reloadverify" alt="刷新验证码" src="{:captcha_src()}"
                              style="cursor:pointer;height:43px;max-width: 100%">
                     </div>
@@ -53,11 +53,6 @@
                         <input class="login-input" name="verify" placeholder="请输入验证码"
                                type="text">
                         <button class="captcha-code margin-bottom-10" type="button" >获取验证码</button>
-                    </div>
-                    <div class="login-group captcha-img hidden" id="verify_captcha_group">
-                        <input type="text" class="login-input" placeholder="图形验证码" name="send_verify_captcha" autocomplete="off">
-                        <img class="verifyimg reloadverify" alt="刷新验证码" src="{:captcha_src()}"
-                             style="cursor:pointer;height:43px;max-width: 100%">
                     </div>
                 </div>
             </div>
@@ -132,7 +127,6 @@
                 password: self.find('.active [name="password"]').val(),
                 verify: self.find('.active [name="verify"]').val(),
                 captcha: self.find('.active [name="captcha"]').val(),
-                send_verify_captcha: self.find('.active [name="send_verify_captcha"]').val(),
                 remember: $('[name="remember"]:checked').val(),
                 channel: 'pc',
                 from: $('[name="from"]').val(),
@@ -204,51 +198,59 @@
         });
         
         /**
-         * 获取验证码
+         * 获取验证码：每次点击都先完成滑块验证
          */
         $('.need-captcha').on('click','.captcha-code',function () {
             var isIng = $(this).hasClass('ing');//是否获取中
             var s = 60;//重新获取时常
             var elem = $(this);
-            if (!isIng){
-                var account = $(this).parents('.tab-pane').find('[name="account"]').val();
-                var type = isEmailAvailable(account) ? 'emall' : 'mobile';
-                // 获取图形验证码（如果存在）
-                var send_verify_captcha = $('#verify_captcha_group').find('[name="send_verify_captcha"]').val();
-                var params = {type:type, account:account};
-                // 如果图形验证码输入框可见且有值，则添加到请求参数中
-                if (!$('#verify_captcha_group').hasClass('hidden') && send_verify_captcha) {
-                    params.send_verify_captcha = send_verify_captcha;
-                }
-                $.post('{:url("api/verify/send")}' ,params ,function (result) {
-                    if (result.code == 200){
-                        $(elem).addClass('ing');
-                        var timer = setInterval(function () {
-                            if (s > 0){
-                                $(elem).text(`重新获取(${s}s)`)
-                                s--;
-                            }else{
-                                $(elem).removeClass('ing');
-                                clearInterval(timer)
-                                s = 60;
-                                $(elem).text(`重新获取`)
-                            }
-                        },1000)
-                        toast.success(result.msg);
-                    }else{
-                        if (result.msg == '请输入图形验证码'){
-                            // 显示图形验证码输入框
-                            $('#verify_captcha_group').removeClass('hidden');
-                        }
-                        
-                        if (typeof result.msg == "object"){
-                            toast.error(result.msg.Message);
-                        }else{
-                            toast.error(result.msg);
-                        }
-                    }
-                })
+            if (isIng) {
+                return;
             }
+
+            var account = $(this).parents('.tab-pane').find('[name="account"]').val();
+            var type = isEmailAvailable(account) ? 'emall' : 'mobile';
+
+            if (!account) {
+                toast.error('请输入账号');
+                return;
+            }
+
+            SliderCaptcha.open({
+                scene: 'login',
+                challengeUrl: "{:url('api/verify/challenge')}",
+                verifyUrl: "{:url('api/verify/challenge_verify')}",
+                onSuccess: function (ticket) {
+                    $.post('{:url("api/verify/send")}', {
+                        type: type,
+                        account: account,
+                        scene: 'login',
+                        captcha_ticket: ticket
+                    }, function (result) {
+                        if (result.code == 200) {
+                            $(elem).addClass('ing');
+                            var timer = setInterval(function () {
+                                if (s > 0) {
+                                    $(elem).text(`重新获取(${s}s)`)
+                                    s--;
+                                } else {
+                                    $(elem).removeClass('ing');
+                                    clearInterval(timer)
+                                    s = 60;
+                                    $(elem).text(`重新获取`)
+                                }
+                            }, 1000)
+                            toast.success(result.msg);
+                        } else {
+                            if (typeof result.msg == "object") {
+                                toast.error(result.msg.Message);
+                            } else {
+                                toast.error(result.msg);
+                            }
+                        }
+                    })
+                }
+            });
         })
 
         function isEmailAvailable(emailInput) {

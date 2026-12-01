@@ -2,14 +2,28 @@
 
 namespace app\common\model;
 
+use app\common\service\RateLimiter;
 use think\Model;
 
 class Verify extends Model
 {
+    /** 验证码有效期（秒） */
+    const EXPIRE = 900;
+    /** 允许的最大错误次数 */
+    const FAIL_MAX = 5;
+    /** 错误次数超限后的锁定时长（秒） */
+    const FAIL_LOCK = 900;
+
     protected $tableName = 'verify';
     protected $autoWriteTimestamp = true;
     // 关闭自动写入update_time字段
     protected $updateTime = false;
+
+    /**
+     * 最近一次校验失败原因
+     * @var string
+     */
+    public $error = '';
 
     /**
      * 写入验证码随机数
@@ -18,7 +32,8 @@ class Verify extends Model
     {
         $uid = $uid ? $uid : is_login();
         if ($type == 'mobile' || $type == 'email') {
-            $verify = create_rand(6, 'num');
+            // 使用加密安全随机数，避免 mt_rand 可预测
+            $verify = (string) random_int(100000, 999999);
         } else {
             $verify = create_rand(32);
         }
@@ -49,25 +64,48 @@ class Verify extends Model
      */
     public function checkVerify($account, $type, $verify)
     {
-        // 验证码有效期为15分钟
-        $expire_time = time() - 900;
-        
+        $this->error = '';
+        $failKey = RateLimiter::key('verify', 'fail', md5($account . '|' . $type));
+
+        // 错误次数超限直接拒绝，避免 6 位数字验证码被脚本爆破
+        if (RateLimiter::current($failKey) >= self::FAIL_MAX) {
+            $this->error = '验证码错误次数过多，请15分钟后再试';
+            return false;
+        }
+
         $data = $this->where(['account' => $account, 'type' => $type, 'verify' => $verify])->find();
 
         if (!$data) {
+            $this->recordFail($failKey);
+            $this->error = '验证码错误或已失效';
             return false;
         }
-        
+
         // 检查验证码是否过期
-        if ($data['create_time'] < $expire_time) {
+        if ($data['create_time'] < time() - self::EXPIRE) {
             $this->where(['account' => $account, 'type' => $type])->delete();
+            $this->recordFail($failKey);
+            $this->error = '验证码已过期';
             return false;
         }
-        
+
         $this->where(['account' => $account, 'type' => $type])->delete();
         $this->where('create_time', '<=', get_some_day(1))->delete();
+        // 校验通过后清零错误次数
+        RateLimiter::forget($failKey);
 
         return true;
+    }
+
+    /**
+     * 记录一次校验失败
+     *
+     * @param string $key 失败计数键
+     * @return void
+     */
+    protected function recordFail(string $key): void
+    {
+        RateLimiter::attempt($key, self::FAIL_MAX, self::FAIL_LOCK);
     }
 
     /**
