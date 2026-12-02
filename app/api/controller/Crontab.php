@@ -3,9 +3,8 @@
 namespace app\api\controller;
 
 use app\common\controller\Api;
-use app\common\model\CrontabLog;
-use app\common\model\CrontabRun;
 use app\common\service\CrontabRunner;
+use app\common\service\CrontabRetention;
 
 /**
  * 订单自动取消/自动评价
@@ -92,7 +91,7 @@ class Crontab extends Api
             ]);
         }
         try {
-            $result = CrontabRunner::run($this->taskId(3), ['trigger_type' => 'api']);
+            $result = CrontabRunner::run($this->taskId(2), ['trigger_type' => 'api']);
             return json([
                 'code' => $result['success'] ? 200 : 0,
                 'msg' => $result['success'] ? 'success' : $result['message'],
@@ -106,8 +105,9 @@ class Crontab extends Api
     }
 
     /**
-     * 日志轮转：清理指定天数前的任务执行日志
+     * 日志轮转：清理指定天数前的任务执行日志与终态运行记录
      * 建议配置为每日/每周调用一次，例如 /api/crontab/clearLogs?secret=xxx&days=180
+     * 可分别用 log_days / run_days 覆盖日志与运行记录的保留天数
      *
      * @return \think\Response
      */
@@ -120,13 +120,27 @@ class Crontab extends Api
             ]);
         }
         $days = intval(input('days', 180));
+        $logDays = intval(input('log_days', $days));
+        $runDays = intval(input('run_days', $days));
         try {
-            $logs = CrontabLog::rotateLogs($days);
-            $runs = CrontabRun::rotateLogs($days);
+            $result = CrontabRetention::purge($logDays, $runDays, 0, true);
+            $payload = array_merge($result, [
+                'deleted' => intval($result['deleted_logs']) + intval($result['deleted_runs']),
+                'logs' => intval($result['deleted_logs']),
+                'runs' => intval($result['deleted_runs']),
+            ]);
+            if (!empty($result['locked'])) {
+                return json([
+                    'code' => 200,
+                    'msg' => '已有清理任务正在执行，本次未删除数据',
+                    'data' => $payload,
+                ]);
+            }
+
             return json([
                 'code' => 200,
                 'msg' => 'success',
-                'data' => ['deleted' => $logs + $runs, 'logs' => $logs, 'runs' => $runs],
+                'data' => $payload,
             ]);
         } catch (\Throwable $e) {
             return json([

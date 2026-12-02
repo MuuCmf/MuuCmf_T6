@@ -11,13 +11,57 @@ class CrontabLog extends Base
 {
     protected $autoWriteTimestamp = true;
 
+    /**
+     * 当前执行号栈
+     *
+     * handler 与运行器在同一进程内同步执行；用栈保存上下文，
+     * 兼容未来 handler 内部再触发一次同步执行的场景。
+     */
+    protected static array $runNoStack = [];
+
+    /**
+     * 进入一次执行：后续未显式指定 run_no 的日志自动挂到本次运行记录
+     */
+    public static function pushRunNo(string $runNo): void
+    {
+        self::$runNoStack[] = mb_substr(trim($runNo), 0, 64);
+    }
+
+    /**
+     * 退出当前执行，恢复上一层上下文
+     */
+    public static function popRunNo(): void
+    {
+        if (self::$runNoStack) {
+            array_pop(self::$runNoStack);
+        }
+    }
+
+    /**
+     * 当前执行号；不在执行上下文内时返回空字符串
+     */
+    public static function currentRunNo(): string
+    {
+        if (!self::$runNoStack) {
+            return '';
+        }
+
+        return (string)end(self::$runNoStack);
+    }
+
     public static function addLog($params)
     {
         $now = time();
+        // handler 通常不感知 run_no；这里沿用运行器压入的上下文，
+        // 使执行记录详情可以直接展示本次业务日志。
+        $runNo = isset($params['run_no']) ? trim((string)$params['run_no']) : '';
+        if ($runNo === '') {
+            $runNo = self::currentRunNo();
+        }
         $data = [
             'shopid'    =>  isset($params['shopid']) ? intval($params['shopid']) : 0,
             'cid'       =>  isset($params['cid']) ? intval($params['cid']) : 0,
-            'run_no'    =>  isset($params['run_no']) ? mb_substr((string)$params['run_no'], 0, 64) : '',
+            'run_no'    =>  mb_substr($runNo, 0, 64),
             'description'   =>  mb_substr((string)($params['description'] ?? ''), 0, 500),
             'status'    =>  isset($params['status']) ? intval($params['status']) : 1,
             'create_time'   => $now,

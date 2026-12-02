@@ -2,6 +2,8 @@
 
 namespace app\common\model;
 
+use think\facade\Db;
+
 /**
  * 计划任务依赖关系
  */
@@ -72,8 +74,6 @@ class CrontabDependency extends Base
 
     public static function saveEdges(int $shopid, int $cid, array $edges): bool
     {
-        $model = new self();
-        $model->where('shopid', $shopid)->where('cid', $cid)->delete();
         // 同一任务的多个上游共用一种满足条件，避免混合模式语义不清
         $mode = 'all_success';
         foreach ($edges as $edge) {
@@ -82,23 +82,29 @@ class CrontabDependency extends Base
                 break;
             }
         }
-        foreach ($edges as $edge) {
-            $upstream = intval($edge['depends_on_cid'] ?? 0);
-            if ($upstream <= 0) {
-                continue;
+
+        Db::transaction(function () use ($shopid, $cid, $edges, $mode) {
+            (new self())->where('shopid', $shopid)->where('cid', $cid)->delete();
+            foreach ($edges as $edge) {
+                $upstream = intval($edge['depends_on_cid'] ?? 0);
+                if ($upstream <= 0) {
+                    continue;
+                }
+                $data = [
+                    'shopid'          => $shopid,
+                    'cid'             => $cid,
+                    'depends_on_cid'  => $upstream,
+                    'mode'            => $mode,
+                    'max_wait_minutes'=> max(1, intval($edge['max_wait_minutes'] ?? 60)),
+                    'enabled'         => intval($edge['enabled'] ?? 1) === 1 ? 1 : 0,
+                    'create_time'     => time(),
+                    'update_time'     => time(),
+                ];
+                if (!(new self())->edit($data)) {
+                    throw new \RuntimeException('写入依赖记录失败：上游任务 #' . $upstream);
+                }
             }
-            $data = [
-                'shopid'          => $shopid,
-                'cid'             => $cid,
-                'depends_on_cid'  => $upstream,
-                'mode'            => $mode,
-                'max_wait_minutes'=> max(1, intval($edge['max_wait_minutes'] ?? 60)),
-                'enabled'         => intval($edge['enabled'] ?? 1) === 1 ? 1 : 0,
-                'create_time'     => time(),
-                'update_time'     => time(),
-            ];
-            (new self())->edit($data);
-        }
+        });
 
         return true;
     }

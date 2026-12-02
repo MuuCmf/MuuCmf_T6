@@ -11,6 +11,8 @@ use app\common\model\CrontabWorker;
 use app\common\model\CrontabAlertRule;
 use app\common\model\CrontabDependency;
 use app\common\service\CrontabSchedule;
+use app\common\service\CrontabRunner;
+use app\common\service\CrontabRetention;
 
 class Crontab extends Admin
 {
@@ -153,18 +155,35 @@ class Crontab extends Admin
     {
         $cid = input('cid', 0, 'intval');
         $runNo = input('run_no', '', 'trim');
+        $status = input('status', '', 'trim');
+        $keyword = input('keyword', '', 'trim');
+        $start = input('start', 0, 'intval');
+        $end = input('end', 0, 'intval');
         if ($cid > 0 && !$this->checkTaskOwner($cid)) {
             return $this->error('任务不存在或无权查看');
         }
         $map = [
-            ['status', 'between', [0, 1]],
             ['shopid', '=', $this->shopid],
         ];
+        if ($status === '0' || $status === '1') {
+            $map[] = ['status', '=', (int)$status];
+        } else {
+            $map[] = ['status', 'between', [0, 1]];
+        }
         if ($cid > 0) {
             $map[] = ['cid', '=', $cid];
         }
         if ($runNo !== '') {
             $map[] = ['run_no', '=', $runNo];
+        }
+        if ($keyword !== '') {
+            $map[] = ['description', 'like', '%' . addcslashes($keyword, '%_\\') . '%'];
+        }
+        if ($start > 0) {
+            $map[] = ['create_time', '>=', $start];
+        }
+        if ($end > 0) {
+            $map[] = ['create_time', '<=', $end];
         }
         $rows = input('rows', 10, 'intval');
         $list = $this->CrontabLogModel->getListByPage($map, 'id DESC', '*', $rows)->toArray();
@@ -263,6 +282,25 @@ class Crontab extends Admin
             : '';
 
         $logs = $this->CrontabLogModel->where('run_no', $runNo)->order('id', 'desc')->limit(50)->select()->toArray();
+        $logsTimeFallback = false;
+        // 升级前的 handler 日志没有 run_no，按任务 + 店铺 + 本次执行时间窗兜底归集；
+        // 只在本条运行记录没有关联日志时启用，避免把相邻执行日志重复算进来。
+        if (!$logs) {
+            $start = intval($run['started_at'] ?: $run['scheduled_at'] ?: $run['create_time']);
+            $end = intval($run['finished_at'] ?: time());
+            if ($start > 0 && $end >= $start) {
+                $logs = $this->CrontabLogModel
+                    ->where('run_no', '')
+                    ->where('cid', intval($run['cid']))
+                    ->where('shopid', intval($run['shopid']))
+                    ->where('create_time', 'between', [$start, $end])
+                    ->order('id', 'desc')
+                    ->limit(50)
+                    ->select()
+                    ->toArray();
+                $logsTimeFallback = !empty($logs);
+            }
+        }
         $parent = null;
         if (!empty($run['parent_run_id'])) {
             $parentRow = CrontabRun::where('id', intval($run['parent_run_id']))->find();
@@ -290,6 +328,7 @@ class Crontab extends Admin
         return $this->success('success', [
             'run' => $run,
             'logs' => $logs,
+            'logs_time_fallback' => $logsTimeFallback,
             'parent' => $parent,
             'children' => $children,
         ]);
@@ -307,6 +346,8 @@ class Crontab extends Admin
         $failed = CrontabRun::where('shopid', $this->shopid)->whereIn('status', [3, 6])
             ->where('create_time', '>=', $today)->count();
 
+        // 看门狗未部署时，失联 worker 不会被标记 stale；这里仍按心跳时间判断存活，
+        // 所以页面能显示“心跳异常”，但不会主动发告警。
         $workers = CrontabWorker::active();
         usort($workers, function ($a, $b) {
             return intval($b['last_heartbeat_at'] ?? 0) <=> intval($a['last_heartbeat_at'] ?? 0);
@@ -349,18 +390,48 @@ class Crontab extends Admin
             if (!in_array($scope, ['global', 'shop', 'task'], true)) {
                 return $this->error('规则范围不合法');
             }
-            if ($scope === 'global' && intval($this->shopid) !== 0) {
+            $ruleId = input('id', 0, 'intval');
+
+            // 更新已有规则时按原记录归属校验，禁止用任意 id 覆盖他店/全局规则
+            if ($ruleId > 0) {
+                $existing = CrontabAlertRule::where('id', $ruleId)->find();
+                if (!$existing) {
+                    return $this->error('告警规则不存在');
+                }
+                $existing = $existing->toArray();
+                $existingScope = (string)($existing['scope'] ?? 'global');
+                if ($existingScope === 'global') {
+                    if (intval($this->shopid) !== 0) {
+                        return $this->error('无权修改全局规则');
+                    }
+                    $scope = 'global';
+                    $cid = 0;
+                } elseif ($existingScope === 'shop') {
+                    if (intval($existing['shopid']) !== intval($this->shopid)) {
+                        return $this->error('无权修改该店铺规则');
+                    }
+                    $scope = 'shop';
+                    $cid = 0;
+                } else {
+                    if (intval($existing['shopid']) !== intval($this->shopid)
+                        || !$this->checkTaskOwner(intval($existing['cid'] ?? 0))) {
+                        return $this->error('无权修改该任务规则');
+                    }
+                    $scope = 'task';
+                    $cid = intval($existing['cid'] ?? 0);
+                }
+            } elseif ($scope === 'global' && intval($this->shopid) !== 0) {
                 return $this->error('无权修改全局规则');
-            }
-            if ($scope === 'task' && !$this->checkTaskOwner($cid)) {
+            } elseif ($scope === 'task' && !$this->checkTaskOwner($cid)) {
                 return $this->error('任务不存在或无权配置');
             }
+
             $channels = input('channels/a', []);
             if (empty($channels)) {
                 $channels = ['inbox'];
             }
             CrontabAlertRule::saveRule([
-                'id'               => input('id', 0, 'intval'),
+                'id'               => $ruleId,
                 'scope'            => $scope,
                 'shopid'           => $scope === 'global' ? 0 : intval($this->shopid),
                 'cid'              => $scope === 'task' ? $cid : 0,
@@ -374,6 +445,10 @@ class Crontab extends Admin
             ]);
 
             return $this->success('保存成功');
+        }
+
+        if ($cid > 0 && !$this->checkTaskOwner($cid)) {
+            return $this->error('任务不存在或无权查看');
         }
 
         return $this->success('success', ['rules' => CrontabAlertRule::allForTask(intval($this->shopid), $cid)]);
@@ -509,7 +584,7 @@ class Crontab extends Admin
 
         $now = time();
         $pending = Db::name('crontab_run')->where('cid', $cid)
-            ->where('trigger_type', 'manual')->where('status', CrontabRun::STATUS_QUEUED)
+            ->where('trigger_type', 'manual')->whereIn('status', [CrontabRun::STATUS_QUEUED, CrontabRun::STATUS_RUNNING])
             ->where('create_time', '>', $now - 60)->find();
         if ($pending) {
             return $this->error('已有待执行的手动任务，请稍后再试');
@@ -530,7 +605,7 @@ class Crontab extends Admin
 
         [$operatorId, $operatorName] = $this->operatorInfo();
         $runNo = CrontabRun::makeRunNo();
-        CrontabRun::add([
+        $runId = CrontabRun::add([
             'run_no'       => $runNo,
             'shopid'       => intval($task['shopid']),
             'cid'          => $cid,
@@ -540,11 +615,14 @@ class Crontab extends Admin
             'attempt'      => $attempt,
             'status'       => CrontabRun::STATUS_QUEUED,
             'scheduled_at' => $now,
-            'params'       => json_encode($params, JSON_UNESCAPED_UNICODE),
+            'params'       => json_encode(CrontabRunner::sanitizeForStorage($params), JSON_UNESCAPED_UNICODE),
             'operator_id'  => $operatorId,
             'operator_name'=> $operatorName,
             'reason'       => mb_substr($reason, 0, 255),
         ]);
+        if (!$runId) {
+            return $this->error('加入执行队列失败，请稍后重试');
+        }
 
         return $this->success('已加入执行队列', ['run_no' => $runNo]);
     }
@@ -577,7 +655,7 @@ class Crontab extends Admin
         }
 
         $pending = Db::name('crontab_run')->where('cid', $cid)
-            ->where('trigger_type', 'manual')->where('status', CrontabRun::STATUS_QUEUED)
+            ->where('trigger_type', 'manual')->whereIn('status', [CrontabRun::STATUS_QUEUED, CrontabRun::STATUS_RUNNING])
             ->where('create_time', '>', time() - 60)->find();
         if ($pending) {
             return $this->error('已有待执行的手动任务，请稍后再试');
@@ -593,7 +671,7 @@ class Crontab extends Admin
 
         [$operatorId, $operatorName] = $this->operatorInfo();
         $runNo = CrontabRun::makeRunNo();
-        CrontabRun::add([
+        $newRunId = CrontabRun::add([
             'run_no'        => $runNo,
             'shopid'        => intval($task['shopid']),
             'cid'           => $cid,
@@ -604,11 +682,14 @@ class Crontab extends Admin
             'parent_run_id' => $runId,
             'status'        => CrontabRun::STATUS_QUEUED,
             'scheduled_at'  => time(),
-            'params'        => json_encode($params, JSON_UNESCAPED_UNICODE),
+            'params'        => json_encode(CrontabRunner::sanitizeForStorage($params), JSON_UNESCAPED_UNICODE),
             'operator_id'   => $operatorId,
             'operator_name' => $operatorName,
             'reason'        => mb_substr($reason, 0, 255),
         ]);
+        if (!$newRunId) {
+            return $this->error('加入补跑队列失败，请稍后重试');
+        }
 
         return $this->success('已加入补跑队列', ['run_no' => $runNo]);
     }
@@ -649,14 +730,35 @@ class Crontab extends Admin
     }
 
     /**
-     * 清空日志表
+     * 清空日志表 / 按保留期清理历史数据
      */
     public function clear()
     {
-        $prefix = config('database.connections.mysql.prefix');
-        $table = $prefix . 'crontab_log';
-        Db::execute("truncate TABLE {$table}");
+        $mode = input('mode', 'all', 'trim');
+        if ($mode === 'retention') {
+            $logDays = input('log_days', 0, 'intval');
+            $runDays = input('run_days', 0, 'intval');
+            $preview = input('preview', 0, 'intval') === 1;
 
-        return $this->success('任务日志表清空成功');
+            try {
+                if ($preview) {
+                    return $this->success('success', CrontabRetention::preview($logDays, $runDays, intval($this->shopid)));
+                }
+
+                $result = CrontabRetention::purge($logDays, $runDays, intval($this->shopid));
+                if (!empty($result['locked'])) {
+                    return $this->success('已有清理任务正在执行，本次未删除数据', $result);
+                }
+
+                return $this->success('历史数据清理完成', $result);
+            } catch (\Throwable $e) {
+                return $this->error('清理失败：' . $e->getMessage());
+            }
+        }
+
+        // 按当前店铺清理，避免多店环境下清空其他店铺日志
+        Db::name('crontab_log')->where('shopid', intval($this->shopid))->delete();
+
+        return $this->success('当前店铺任务日志已清空');
     }
 }

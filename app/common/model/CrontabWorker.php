@@ -31,6 +31,12 @@ class CrontabWorker extends Base
         $model->save($data);
     }
 
+    /**
+     * 读取标记为活跃的 worker
+     *
+     * 未部署看门狗时，失联 worker 不会被 markStale，status 仍为 1；
+     * 管理端通过心跳时间判断 worker_alive，因此不影响页面存活状态判断。
+     */
     public static function active(): array
     {
         $rows = (new self())->where('status', 1)->select();
@@ -38,6 +44,11 @@ class CrontabWorker extends Base
         return $rows ? $rows->toArray() : [];
     }
 
+    /**
+     * 查询心跳超时的 worker
+     *
+     * 仅供可选的 CrontabWatchdog 调用；当前未部署看门狗时不会执行到这里。
+     */
     public static function stale(int $seconds): array
     {
         $seconds = max(60, $seconds);
@@ -48,6 +59,11 @@ class CrontabWorker extends Base
         return $rows ? $rows->toArray() : [];
     }
 
+    /**
+     * 标记 worker 失联
+     *
+     * 仅供可选的 CrontabWatchdog 调用；未部署时旧 worker 的 status 会保持为 1。
+     */
     public static function markStale(int $id): void
     {
         if ($id <= 0) {

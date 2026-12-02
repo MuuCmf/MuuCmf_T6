@@ -18,6 +18,13 @@ use app\common\model\CrontabWorker;
 use app\common\service\CrontabRunner;
 use app\common\service\CrontabSchedule;
 
+/**
+ * 定时任务调度器（Workerman 单 worker）
+ *
+ * 负责 cron/间隔任务调度、心跳写入和 queued 队列拉取。
+ * 运行超时、漏跑、心跳异常的外部巡检由可选的 CrontabWatchdog 负责；
+ * 当前部署不启用看门狗，因此这些异常只能通过管理端页面或人工日志发现。
+ */
 class Crontab extends Command
 {
     /** 支持的操作 */
@@ -321,7 +328,10 @@ class Crontab extends Command
     }
 
     /**
-     * 写调度器心跳（只写不判，超时判定交给独立看门狗）
+     * 写调度器心跳（只写不判）
+     *
+     * 心跳超时判定由 CrontabWatchdog 负责，但看门狗是可选组件，当前部署未启用；
+     * 未启用时心跳仅用于管理端展示 worker_alive，不会产生超时告警。
      */
     public function heartbeat()
     {
@@ -337,6 +347,9 @@ class Crontab extends Command
 
     /**
      * 拉取管理端提交的 queued 运行记录
+     *
+     * 过期队列的收口依赖本 worker 存活；若 worker 已死亡且未部署看门狗，
+     * 这些记录会一直停在 queued，没有外部进程代为失效。
      */
     public function pollQueued()
     {
@@ -363,7 +376,7 @@ class Crontab extends Command
                         'status'      => CrontabRun::STATUS_SKIPPED,
                         'finished_at' => time(),
                         'error_msg'   => '排队超过 ' . intdiv(self::QUEUE_EXPIRE, 60) . ' 分钟未执行，已失效',
-                    ]);
+                    ], [CrontabRun::STATUS_QUEUED]);
                 } catch (\Throwable $e) {
                     Log::warning('[crontab] 过期排队记录收口失败：run_no=' . $runNo . ' ' . $e->getMessage());
                 }

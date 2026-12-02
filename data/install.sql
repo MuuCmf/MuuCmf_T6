@@ -541,7 +541,8 @@ INSERT INTO `muucmf_crontab` (`id`, `shopid`, `title`, `description`, `execute`,
 (7, 0, '售后退款超时关闭、滞留对账与遗留巡检', '申请售后超过 12 小时未审核自动关闭退款单；打款滞留超过 30 分钟回置为已同意待重试；退货超时 7 天未收到商品自动关闭；遗留订单只读巡检（dry-run 对账 orders.refund 与 muucmf_refund，不一致只告警，不自动补建、不触发打款，补建需人工确认后执行 php think refund:reconcile --apply）', 'app\\common\\crontab\\Refund', 'hour-n', 1, 1, 1, 1, 1793880000, 1793880000),
 (8, 0, '消息重试与补偿', '重试失败记录、投递到期顺延记录、重置超时未推进的任务', 'app\\common\\crontab\\MessageRetry', 'minute-n', 0, 0, 5, 1, UNIX_TIMESTAMP(), UNIX_TIMESTAMP()),
 (9, 0, '消息数据清理', '清理超过保留期的发送记录、失效黑名单与队列失败任务', 'app\\common\\crontab\\MessageClean', 'day', 0, 4, 0, 1, UNIX_TIMESTAMP(), UNIX_TIMESTAMP()),
-(10, 0, '会员到期提醒', '扫描到期前 7/3/1 天的有效会员，按店铺批量通过统一消息中心发送 svip.expire_remind；同一会员同一提醒周期仅触达一次', 'app\\common\\crontab\\VipExpireRemind', 'day', 0, 9, 0, 1, UNIX_TIMESTAMP(), UNIX_TIMESTAMP());
+(10, 0, '会员到期提醒', '扫描到期前 7/3/1 天的有效会员，按店铺批量通过统一消息中心发送 svip.expire_remind；同一会员同一提醒周期仅触达一次', 'app\\common\\crontab\\VipExpireRemind', 'day', 0, 9, 0, 1, UNIX_TIMESTAMP(), UNIX_TIMESTAMP()),
+(11, 0, '计划任务历史数据清理', '按保留期清理执行日志和终态运行记录：日志默认 30 天，运行记录默认 180 天；排队/运行中的记录不删除', 'app\\common\\crontab\\Retention', 'day', 0, 4, 30, 1, UNIX_TIMESTAMP(), UNIX_TIMESTAMP());
 
 -- --------------------------------------------------------
 
@@ -560,7 +561,8 @@ CREATE TABLE IF NOT EXISTS `muucmf_crontab_log` (
   `update_time` int(11) UNSIGNED NOT NULL COMMENT '更新时间',
   PRIMARY KEY (`id`),
   KEY `idx_cid_time` (`cid`, `create_time`),
-  KEY `idx_run_no` (`run_no`)
+  KEY `idx_run_no` (`run_no`),
+  KEY `idx_create_time` (`create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务执行日志表';
 
 -- --------------------------------------------------------
@@ -596,7 +598,8 @@ CREATE TABLE IF NOT EXISTS `muucmf_crontab_run` (
   UNIQUE KEY `uk_run_no` (`run_no`),
   KEY `idx_cid_cycle` (`cid`, `cycle_key`, `trigger_type`, `attempt`),
   KEY `idx_cid_time` (`cid`, `create_time`),
-  KEY `idx_shop_status` (`shopid`, `status`, `create_time`)
+  KEY `idx_shop_status` (`shopid`, `status`, `create_time`),
+  KEY `idx_create_time` (`create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务运行记录表';
 
 -- --------------------------------------------------------
@@ -666,31 +669,6 @@ CREATE TABLE IF NOT EXISTS `muucmf_crontab_worker` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_worker` (`worker_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务调度器心跳表';
-
--- 计划任务可视化增强：隐藏菜单与权限位
-INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
-('D45BDF8B-BC2F-4698-A98D-34DB1CDE4BFC', '运行记录', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 1, 'admin/crontab/runs', 1, 0, '', '', 0, '', 'admin'),
-('B80DFC23-D10A-41C4-8817-1D1B85E9E451', '运行详情', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 2, 'admin/crontab/rundetail', 1, 0, '', '', 0, '', 'admin'),
-('A36ABAA1-8EFF-42D4-A5BC-894982829F7E', '立即执行', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 3, 'admin/crontab/run', 1, 0, '', '', 0, '', 'admin'),
-('D948D771-DE71-44FD-BB48-EAD5CFF1CE92', '失败补跑', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 4, 'admin/crontab/runretry', 1, 0, '', '', 0, '', 'admin'),
-('A54A2239-F302-482C-B277-A3C22670E1BB', '运行概览', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 5, 'admin/crontab/overview', 1, 0, '', '', 0, '', 'admin'),
-('06EFCB96-76C8-4A90-B674-B6964B90998A', '告警规则', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 6, 'admin/crontab/alertrule', 1, 0, '', '', 0, '', 'admin'),
-('509AB4EF-D0CF-4455-BC2A-1F9CDE25437D', '依赖配置', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 7, 'admin/crontab/dependency', 1, 0, '', '', 0, '', 'admin');
-
-INSERT INTO `muucmf_auth_rule` (`module`, `type`, `name`, `title`, `status`, `condition`)
-SELECT 'admin', 1, r.name, r.title, 1, '' FROM (
-  SELECT 'admin/crontab/runs' AS name, '运行记录' AS title
-  UNION ALL SELECT 'admin/crontab/rundetail', '运行详情'
-  UNION ALL SELECT 'admin/crontab/run', '立即执行'
-  UNION ALL SELECT 'admin/crontab/runretry', '失败补跑'
-  UNION ALL SELECT 'admin/crontab/overview', '运行概览'
-  UNION ALL SELECT 'admin/crontab/alertrule', '告警规则'
-  UNION ALL SELECT 'admin/crontab/dependency', '依赖配置'
-) AS r
-WHERE NOT EXISTS (
-  SELECT 1 FROM `muucmf_auth_rule` a
-  WHERE a.name = r.name AND a.module = 'admin' AND a.type = 1
-);
 
 -- --------------------------------------------------------
 
@@ -1314,7 +1292,14 @@ INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, 
 ('A996C9AD-FF89-E8C9-55FB-2F682AC473EA', '清空日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/clear', 1, 0, '', '', 0, '', 'admin'),
 ('7E5C1A2B-3D4F-4A6B-8C9D-0E1F2A3B4C5D', '导出日志', '113D646E-6D67-CF09-8C2C-4B10D57A6902', 0, 'admin/action/csv', 1, 0, '', '', 0, '', 'admin'),
 ('3AEDD7F6-0783-715A-9DBB-8C1E8758D616', '新增/编辑行为限制', '05929499-FF7F-7615-C021-EDECADD02115', 0, 'admin/action/limitEdit', 1, 0, '', '', 0, '', 'admin'),
-('B0798577-F1CB-669D-6DE8-BD04145FFDE9', '行为限制启用、禁用、删除', '05929499-FF7F-7615-C021-EDECADD02115', 0, 'admin/action/limitStatus', 1, 0, '', '', 0, '', 'admin');
+('B0798577-F1CB-669D-6DE8-BD04145FFDE9', '行为限制启用、禁用、删除', '05929499-FF7F-7615-C021-EDECADD02115', 0, 'admin/action/limitStatus', 1, 0, '', '', 0, '', 'admin'),
+('D45BDF8B-BC2F-4698-A98D-34DB1CDE4BFC', '运行记录', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 1, 'admin/crontab/runs', 1, 0, '', '', 0, '', 'admin'),
+('B80DFC23-D10A-41C4-8817-1D1B85E9E451', '运行详情', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 2, 'admin/crontab/rundetail', 1, 0, '', '', 0, '', 'admin'),
+('A36ABAA1-8EFF-42D4-A5BC-894982829F7E', '立即执行', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 3, 'admin/crontab/run', 1, 0, '', '', 0, '', 'admin'),
+('D948D771-DE71-44FD-BB48-EAD5CFF1CE92', '失败补跑', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 4, 'admin/crontab/runretry', 1, 0, '', '', 0, '', 'admin'),
+('A54A2239-F302-482C-B277-A3C22670E1BB', '运行概览', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 5, 'admin/crontab/overview', 1, 0, '', '', 0, '', 'admin'),
+('06EFCB96-76C8-4A90-B674-B6964B90998A', '告警规则', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 6, 'admin/crontab/alertrule', 1, 0, '', '', 0, '', 'admin'),
+('509AB4EF-D0CF-4455-BC2A-1F9CDE25437D', '依赖配置', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 7, 'admin/crontab/dependency', 1, 0, '', '', 0, '', 'admin');
 
 -- --------------------------------------------------------
 

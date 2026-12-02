@@ -127,9 +127,10 @@ class Crontab extends Base
             $item['last_run_at'] = $lastAt;
             $item['last_run_at_str'] = $lastAt > 0 ? date('Y-m-d H:i:s', $lastAt) : '';
             $item['last_duration_ms'] = $last ? intval($last['duration_ms'] ?? 0) : 0;
-            // 当天无样本时返回 null，前端显示“—”而不是误导性的 0%
-            $item['success_rate_24h'] = $s['total'] > 0
-                ? (int)round($s['success'] * 100 / $s['total'])
+            // 与概览口径一致，分母只取已成功的终态样本，排队/运行中不计入
+            $terminal = $s['success'] + $s['failed'];
+            $item['success_rate_24h'] = $terminal > 0
+                ? (int)round($s['success'] * 100 / $terminal)
                 : null;
             $item['next_run_at'] = CrontabSchedule::nextRunAt($item, $lastAt);
             $item['next_run_at_str'] = date('Y-m-d H:i:s', $item['next_run_at']);

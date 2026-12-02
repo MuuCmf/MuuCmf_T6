@@ -1175,6 +1175,25 @@ CREATE TABLE IF NOT EXISTS `muucmf_crontab_run` (
   KEY `idx_shop_status` (`shopid`, `status`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务运行记录表';
 
+-- 保留期清理按 create_time 扫描，补独立时间索引避免全表扫描
+SET @idx_exists = (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_crontab_log' AND INDEX_NAME = 'idx_create_time');
+SET @sql = IF(@idx_exists = 0,
+  'ALTER TABLE `muucmf_crontab_log` ADD KEY `idx_create_time` (`create_time`)',
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists = (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_crontab_run' AND INDEX_NAME = 'idx_create_time');
+SET @sql = IF(@idx_exists = 0,
+  'ALTER TABLE `muucmf_crontab_run` ADD KEY `idx_create_time` (`create_time`)',
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 CREATE TABLE IF NOT EXISTS `muucmf_crontab_alert_rule` (
   `id` int(11) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
   `scope` varchar(16) NOT NULL DEFAULT 'global' COMMENT 'global/shop/task',
@@ -1224,6 +1243,12 @@ CREATE TABLE IF NOT EXISTS `muucmf_crontab_worker` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_worker` (`worker_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务调度器心跳表';
+
+-- 历史数据清理任务：按 execute 去重，避免与已有自定义任务 ID 冲突
+INSERT INTO `muucmf_crontab` (`shopid`, `title`, `description`, `execute`, `cycle`, `day`, `hour`, `minute`, `status`, `create_time`, `update_time`)
+SELECT 0, '计划任务历史数据清理', '按保留期清理执行日志和终态运行记录：日志默认 30 天，运行记录默认 180 天；排队/运行中的记录不删除', 'app\\common\\crontab\\Retention', 'day', 0, 4, 30, 1, UNIX_TIMESTAMP(), UNIX_TIMESTAMP()
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `muucmf_crontab` WHERE `execute` = 'app\\common\\crontab\\Retention');
 
 INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`)
 SELECT m.id, m.title, m.pid, m.sort, m.url, m.hide, m.type, m.tip, m.`group`, m.is_dev, m.icon, m.module

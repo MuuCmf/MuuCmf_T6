@@ -63,7 +63,7 @@ class CrontabAlertRule extends Base
         unset($data['id']);
 
         if ($id > 0) {
-            (new self())->where('id', $id)->update($data);
+            (new self())->where('id', $id)->where('shopid', $data['shopid'])->update($data);
             return $id;
         }
 

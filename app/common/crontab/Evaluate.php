@@ -44,6 +44,8 @@ class Evaluate
             return true;
         }
 
+        $stats = ['scanned' => 0, 'evaluated' => 0, 'skipped' => 0, 'failed' => 0];
+
         Db::startTrans();
         try {
             //查询需要完成的订单
@@ -63,6 +65,7 @@ class Evaluate
                 ->limit(100) //并发限制
                 ->select()
                 ->toArray();
+            $stats['scanned'] = count($lists);
 
             // 兜底按售后单过滤：历史脏数据可能存在 orders.refund 为 0 但售后单仍在途，
             // 以售后单状态再排一次，避免仅靠订单字段漏判
@@ -78,9 +81,11 @@ class Evaluate
                     ->column('order_no');
                 if (!empty($activeNos)) {
                     $activeNos = array_flip(array_unique($activeNos));
+                    $before = count($lists);
                     $lists = array_values(array_filter($lists, static function ($item) use ($activeNos) {
                         return !isset($activeNos[(string)$item['order_no']]);
                     }));
+                    $stats['skipped'] = $before - count($lists);
                 }
             }
 
@@ -108,6 +113,7 @@ class Evaluate
                 }
                 $evaluate_result = (new EvaluateModel())->insertAll($evaluate_data);
                 if ($evaluate_result === false) throw new Exception('评价失败');
+                $stats['evaluated'] = count($evaluate_data);
                 //更改订单状态
                 $ids = array_column($lists, 'id');
                 $data = [
@@ -124,15 +130,18 @@ class Evaluate
             CrontabLog::addLog([
                 'shopid' => $shopid,
                 'cid'    => $task_id,
-                'description'   =>  'success'
+                'description'   =>  '扫描 ' . $stats['scanned'] . ' 单，自动评价 ' . $stats['evaluated']
+                    . ' 单，售后跳过 ' . $stats['skipped'] . ' 单，失败 0 单',
             ]);
             return true;
         } catch (\Exception $e) {
             Db::rollback();
+            $stats['failed'] = max(1, $stats['scanned']);
             CrontabLog::addLog([
                 'shopid' => $shopid,
                 'cid'    => $task_id,
-                'description'   =>  $e->getMessage(),
+                'description'   =>  '任务异常：' . mb_substr($e->getMessage(), 0, 300)
+                    . '；本轮扫描 ' . $stats['scanned'] . ' 单，自动评价 0 单，失败 ' . $stats['failed'] . ' 单（事务已回滚）',
                 'status'        =>  0
             ]);
             return false;

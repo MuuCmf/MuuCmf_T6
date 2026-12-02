@@ -75,7 +75,7 @@ class CrontabRun extends Base
         return (int)$affected === 1;
     }
 
-    public static function updateByRunNo(string $runNo, array $data): bool
+    public static function updateByRunNo(string $runNo, array $data, ?array $onlyStatuses = null): bool
     {
         if ($runNo === '') {
             return false;
@@ -84,7 +84,12 @@ class CrontabRun extends Base
         unset($data['run_no']);
         $data['update_time'] = time();
 
-        return false !== (new self())->where('run_no', $runNo)->update($data);
+        $query = (new self())->where('run_no', $runNo);
+        if ($onlyStatuses !== null) {
+            $query->whereIn('status', $onlyStatuses);
+        }
+
+        return false !== $query->update($data);
     }
 
     public static function getByRunNo(string $runNo): ?array

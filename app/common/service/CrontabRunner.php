@@ -75,15 +75,25 @@ class CrontabRunner
             } catch (\Throwable $e) {
                 Log::warning('[cron runner] 认领运行记录失败：run_no=' . $runNo . ' ' . $e->getMessage());
             }
-            if ($claimed === false) {
-                $existing = [];
-                try {
-                    $existing = CrontabRun::getByRunNo($runNo) ?? [];
-                } catch (\Throwable $e) {
-                    Log::warning('[cron runner] 读取运行记录失败：run_no=' . $runNo . ' ' . $e->getMessage());
+            if ($claimed !== true) {
+                if ($claimed === false) {
+                    $existing = [];
+                    try {
+                        $existing = CrontabRun::getByRunNo($runNo) ?? [];
+                    } catch (\Throwable $e) {
+                        Log::warning('[cron runner] 读取运行记录失败：run_no=' . $runNo . ' ' . $e->getMessage());
+                    }
+                    return self::result(false, (int)($existing['status'] ?? CrontabRun::STATUS_QUEUED), $runNo, '运行记录已被处理或状态不正确');
                 }
-                return self::result(false, (int)($existing['status'] ?? CrontabRun::STATUS_QUEUED), $runNo, '运行记录已被处理或状态不正确');
+
+                // 认领异常时记录仍为 queued，不能继续执行，否则会被下一次轮询重复认领
+                return self::result(false, CrontabRun::STATUS_QUEUED, $runNo, '运行记录认领失败，本轮不执行');
             }
+
+            // 兼容历史队列记录：认领后用脱敏值覆盖入库参数，handler 仍使用原始参数
+            self::safeRunUpdate($runNo, [
+                'params' => self::encode(self::sanitizeParams($params)),
+            ]);
         } else {
             $dup = null;
             try {
@@ -165,6 +175,8 @@ class CrontabRunner
             $error = '';
             $result = null;
             $start = microtime(true);
+            // handler 内部写入的文本日志没有 run_no，靠这个上下文自动挂到当前运行记录
+            CrontabLog::pushRunNo($runNo);
             try {
                 $handler = new $execute();
                 if (method_exists($handler, 'handleWithContext')) {
@@ -174,6 +186,8 @@ class CrontabRunner
                 }
             } catch (\Throwable $e) {
                 $error = self::sanitizeText($e->getMessage(), 500);
+            } finally {
+                CrontabLog::popRunNo();
             }
             $duration = (int)round((microtime(true) - $start) * 1000);
 
@@ -265,6 +279,14 @@ class CrontabRunner
     }
 
     /**
+     * 供管理端在 queued 记录入库前调用，避免凭证在队列阶段明文落库
+     */
+    public static function sanitizeForStorage($value)
+    {
+        return self::sanitizeParams($value);
+    }
+
+    /**
      * 参数入库前脱敏：凭证类键值统一替换为 ***，并限制嵌套深度与字符串长度
      */
     protected static function sanitizeParams($value, int $depth = 0)
@@ -337,7 +359,7 @@ class CrontabRunner
             $data['result_summary'] = self::sanitizeText((string)$data['result_summary'], 2000);
         }
         try {
-            CrontabRun::updateByRunNo($runNo, $data);
+            CrontabRun::updateByRunNo($runNo, $data, [CrontabRun::STATUS_QUEUED, CrontabRun::STATUS_RUNNING]);
         } catch (\Throwable $e) {
             Log::warning('[cron runner] 运行记录更新失败：run_no=' . $runNo . ' ' . $e->getMessage());
         }
@@ -371,7 +393,7 @@ class CrontabRunner
                 'status'      => $status,
                 'finished_at' => time(),
                 'error_msg'   => mb_substr($message, 0, 500),
-            ]);
+            ], [CrontabRun::STATUS_RUNNING]);
         } catch (\Throwable $e) {
             Log::warning('[cron runner] 排队记录收口失败：run_no=' . $runNo . ' ' . $e->getMessage());
         }

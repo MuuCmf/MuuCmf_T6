@@ -5,6 +5,7 @@ namespace app\common\service;
 use think\facade\Log;
 use app\common\model\Crontab as CrontabModel;
 use app\common\model\CrontabAlertRule;
+use app\common\model\CrontabRun;
 use app\common\service\message\MessageCenter;
 
 /**
@@ -41,6 +42,12 @@ class CrontabAlert
         }
     }
 
+    /**
+     * 看门狗巡检告警入口
+     *
+     * 仅由可选的 CrontabWatchdog 调用；当前部署未启用看门狗，
+     * 因此不会产生心跳超时、运行超时和漏跑这三类告警。
+     */
     public static function onWatchdog(int $shopid, int $cid, string $title, string $error): void
     {
         try {
@@ -91,8 +98,26 @@ class CrontabAlert
         }
 
         CrontabAlertRule::bumpFailure($ruleId);
-        $failures = (int)($rule['consecutive_failures'] ?? 0) + 1;
+        $consecutive = (int)($rule['consecutive_failures'] ?? 0) + 1;
         $threshold = max(1, intval($rule['threshold'] ?? 1));
+        $windowMinutes = max(1, intval($rule['window_minutes'] ?? 30));
+
+        if ($cid > 0) {
+            // 任务级告警按窗口内失败次数判断，避免很久以前的失败一直累计触发
+            try {
+                $windowStart = time() - $windowMinutes * 60;
+                $failures = (int)CrontabRun::where('cid', $cid)
+                    ->where('shopid', $shopid)
+                    ->whereIn('status', [CrontabRun::STATUS_FAILED, CrontabRun::STATUS_BLOCKED, CrontabRun::STATUS_TIMEOUT])
+                    ->where('started_at', '>=', $windowStart)
+                    ->count();
+            } catch (\Throwable $e) {
+                $failures = $consecutive;
+            }
+        } else {
+            // 调度器级巡检没有任务运行记录，沿用连续失败计数
+            $failures = $consecutive;
+        }
         if ($failures < $threshold) {
             return;
         }

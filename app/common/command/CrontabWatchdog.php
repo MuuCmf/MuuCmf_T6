@@ -13,14 +13,23 @@ use app\common\service\CrontabSchedule;
 use app\common\service\CrontabAlert;
 
 /**
- * 定时任务看门狗
+ * 定时任务看门狗（可选组件）
+ *
+ * 不属于调度器运行依赖，当前部署不启用该命令。
+ * 启用时必须由系统 cron / systemd timer 每分钟触发一次；它是执行一次即退出的 CLI，
+ * 不能直接把本命令交给 supervisor 并开启 autorestart。
+ *
+ * 不启用时：worker 心跳超时不会告警、运行记录不会自动转 timeout、
+ * 漏跑不会检测；正常的调度、队列执行和任务级失败告警不受影响。
  *
  * 由系统 crontab 每分钟调用一次；心跳只由 worker 写，判定放在独立进程，
  * 避免任务卡死导致同一 worker 内的检测逻辑一起停摆。
  */
 class CrontabWatchdog extends Command
 {
+    /** 心跳超时阈值（秒），仅看门狗使用 */
     protected const HEARTBEAT_TIMEOUT = 180;
+    /** running 记录超时阈值（秒），仅看门狗使用；未部署时记录不会自动转 timeout */
     protected const RUN_TIMEOUT = 3600;
 
     protected function configure()
@@ -51,12 +60,16 @@ class CrontabWatchdog extends Command
             ->select();
         foreach ($timeouts as $run) {
             $started = (int)($run['started_at'] ?? $now);
-            CrontabRun::updateByRunNo((string)($run['run_no'] ?? ''), [
+            $updated = CrontabRun::updateByRunNo((string)($run['run_no'] ?? ''), [
                 'status'      => CrontabRun::STATUS_TIMEOUT,
                 'finished_at' => $now,
                 'duration_ms' => ($now - $started) * 1000,
                 'error_msg'   => '运行超时，已由看门狗标记',
-            ]);
+            ], [CrontabRun::STATUS_RUNNING]);
+            if (!$updated) {
+                // 执行器已在看门狗落终态前完成，不能再覆盖结果
+                continue;
+            }
             CrontabAlert::onWatchdog(
                 intval($run['shopid'] ?? 0),
                 intval($run['cid'] ?? 0),
@@ -71,7 +84,11 @@ class CrontabWatchdog extends Command
             ->select();
         foreach ($tasks as $task) {
             $data = $task->toArray();
-            $latest = CrontabRun::where('cid', (int)$data['id'])->order('id', 'desc')->find();
+            // 漏跑只看调度触发记录；手动/补跑不能掩盖已错过的计划排期
+            $latest = CrontabRun::where('cid', (int)$data['id'])
+                ->where('trigger_type', 'schedule')
+                ->order('id', 'desc')
+                ->find();
             if (!$latest || (int)($latest['status'] ?? 0) === CrontabRun::STATUS_RUNNING) {
                 continue;
             }
