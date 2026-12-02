@@ -6,6 +6,11 @@ use think\facade\Db;
 use app\common\model\Crontab as CrontabModel;
 use app\common\logic\Crontab as CrontabLogic;
 use app\common\model\CrontabLog as CrontabLogModel;
+use app\common\model\CrontabRun;
+use app\common\model\CrontabWorker;
+use app\common\model\CrontabAlertRule;
+use app\common\model\CrontabDependency;
+use app\common\service\CrontabSchedule;
 
 class Crontab extends Admin
 {
@@ -26,6 +31,19 @@ class Crontab extends Admin
     }
 
     /**
+     * 校验任务归属：按任务行 shopid 判定，不依赖请求参数
+     */
+    protected function checkTaskOwner(int $cid): bool
+    {
+        if ($cid <= 0) {
+            return false;
+        }
+        $task = $this->CrontabModel->where('id', $cid)->field('id,shopid')->find();
+
+        return $task !== null && intval($task['shopid']) === intval($this->shopid);
+    }
+
+    /**
      * 任务列表
      */
     public function list()
@@ -35,6 +53,15 @@ class Crontab extends Admin
             ['shopid', '=', $this->shopid]
         ];
 
+        $title = trim((string)input('title', ''));
+        if ($title !== '') {
+            $map[] = ['title', 'like', '%' . addcslashes($title, '%_\\') . '%'];
+        }
+        $statusFilter = (string)input('status', '');
+        if (in_array($statusFilter, ['0', '1'], true)) {
+            $map[] = ['status', '=', (int)$statusFilter];
+        }
+
         $rows = input('rows', 20, 'intval');
         $list = $this->CrontabModel->getListByPage($map, 'id DESC', 'id,title,description,execute,cycle,day,hour,minute,status,update_time', $rows);
         $list = $list->toArray();
@@ -42,6 +69,7 @@ class Crontab extends Admin
             $item = $this->CrontabLogic->formatData($item);
         }
         unset($item);
+        $list['data'] = $this->CrontabLogic->attachRunStats($list['data']);
 
         // json response
         return $this->success('success', $list);
@@ -123,20 +151,466 @@ class Crontab extends Admin
      */
     public function log()
     {
-        $cid = input('cid', 0);
+        $cid = input('cid', 0, 'intval');
+        $runNo = input('run_no', '', 'trim');
+        if ($cid > 0 && !$this->checkTaskOwner($cid)) {
+            return $this->error('任务不存在或无权查看');
+        }
         $map = [
             ['status', 'between', [0, 1]],
             ['shopid', '=', $this->shopid],
-            ['cid', '=', $cid]
         ];
-        $rows = input('rows', 10);
-        $list = $this->CrontabLogModel->getListByPage($map, 'id DESC', '*', $rows);
-        $pager = $list->render();
-        $list = $list->toArray();
-        unset($item);
+        if ($cid > 0) {
+            $map[] = ['cid', '=', $cid];
+        }
+        if ($runNo !== '') {
+            $map[] = ['run_no', '=', $runNo];
+        }
+        $rows = input('rows', 10, 'intval');
+        $list = $this->CrontabLogModel->getListByPage($map, 'id DESC', '*', $rows)->toArray();
 
         // json response
         return $this->success('success', $list);
+    }
+
+    /**
+     * 运行记录列表
+     */
+    public function runs()
+    {
+        $cid = input('cid', 0, 'intval');
+        $status = input('status', '', 'trim');
+        $trigger = input('trigger_type', '', 'trim');
+        $start = input('start', 0, 'intval');
+        $end = input('end', 0, 'intval');
+        $rows = input('rows', 20, 'intval');
+        if ($cid > 0 && !$this->checkTaskOwner($cid)) {
+            return $this->error('任务不存在或无权查看');
+        }
+
+        $map = [['shopid', '=', $this->shopid]];
+        if ($cid > 0) {
+            $map[] = ['cid', '=', $cid];
+        }
+        if ($status !== '') {
+            $map[] = ['status', '=', intval($status)];
+        }
+        if ($trigger !== '') {
+            $map[] = ['trigger_type', '=', $trigger];
+        }
+        if ($start > 0) {
+            $map[] = ['create_time', '>=', $start];
+        }
+        if ($end > 0) {
+            $map[] = ['create_time', '<=', $end];
+        }
+
+        $list = (new CrontabRun())->getListByPage($map, 'id DESC', '*', $rows)->toArray();
+        $parentIds = [];
+        foreach ($list['data'] as $item) {
+            $parentId = intval($item['parent_run_id'] ?? 0);
+            if ($parentId > 0) {
+                $parentIds[$parentId] = $parentId;
+            }
+        }
+        $parents = [];
+        if ($parentIds) {
+            $parentRows = CrontabRun::whereIn('id', array_values($parentIds))
+                ->field('id,run_no,status,trigger_type')->select();
+            foreach ($parentRows as $parentRow) {
+                $parents[intval($parentRow['id'])] = $parentRow->toArray();
+            }
+        }
+        foreach ($list['data'] as &$item) {
+            $item['status_str'] = $this->runStatusText((int)($item['status'] ?? -1));
+            $item['started_at_str'] = !empty($item['started_at']) ? date('Y-m-d H:i:s', $item['started_at']) : '';
+            $item['finished_at_str'] = !empty($item['finished_at']) ? date('Y-m-d H:i:s', $item['finished_at']) : '';
+            $item['duration_ms'] = intval($item['duration_ms'] ?? 0);
+            $item['duration_str'] = $item['duration_ms'] >= 1000
+                ? round($item['duration_ms'] / 1000, 2) . 's'
+                : $item['duration_ms'] . 'ms';
+            $parentId = intval($item['parent_run_id'] ?? 0);
+            $item['parent_run_no'] = $parents[$parentId]['run_no'] ?? '';
+            $item['parent_status_str'] = isset($parents[$parentId])
+                ? $this->runStatusText((int)($parents[$parentId]['status'] ?? -1))
+                : '';
+        }
+        unset($item);
+
+        return $this->success('success', $list);
+    }
+
+    /**
+     * 运行详情
+     */
+    public function runDetail()
+    {
+        $runNo = input('run_no', '', 'trim');
+        if ($runNo === '') {
+            return $this->error('参数错误');
+        }
+        $run = CrontabRun::getByRunNo($runNo);
+        if (!$run || intval($run['shopid'] ?? -1) !== intval($this->shopid)) {
+            return $this->error('运行记录不存在或无权查看');
+        }
+        $run['status_str'] = $this->runStatusText((int)($run['status'] ?? -1));
+        $run['started_at_str'] = !empty($run['started_at']) ? date('Y-m-d H:i:s', $run['started_at']) : '';
+        $run['finished_at_str'] = !empty($run['finished_at']) ? date('Y-m-d H:i:s', $run['finished_at']) : '';
+        $durationMs = intval($run['duration_ms'] ?? 0);
+        $run['duration_ms'] = $durationMs;
+        $run['duration_str'] = $durationMs > 0
+            ? ($durationMs >= 1000 ? round($durationMs / 1000, 2) . 's' : $durationMs . 'ms')
+            : '';
+
+        $logs = $this->CrontabLogModel->where('run_no', $runNo)->order('id', 'desc')->limit(50)->select()->toArray();
+        $parent = null;
+        if (!empty($run['parent_run_id'])) {
+            $parentRow = CrontabRun::where('id', intval($run['parent_run_id']))->find();
+            $parent = $parentRow ? $parentRow->toArray() : null;
+            if ($parent) {
+                $parent['status_str'] = $this->runStatusText((int)($parent['status'] ?? -1));
+                $parent['started_at_str'] = !empty($parent['started_at']) ? date('Y-m-d H:i:s', $parent['started_at']) : '';
+            }
+        }
+
+        $children = [];
+        if (!empty($run['id'])) {
+            $childRows = CrontabRun::where('parent_run_id', intval($run['id']))->order('id', 'asc')->limit(20)->select();
+            foreach ($childRows as $childRow) {
+                $child = $childRow->toArray();
+                $child['status_str'] = $this->runStatusText((int)($child['status'] ?? -1));
+                $child['started_at_str'] = !empty($child['started_at']) ? date('Y-m-d H:i:s', $child['started_at']) : '';
+                $child['duration_str'] = intval($child['duration_ms'] ?? 0) >= 1000
+                    ? round(intval($child['duration_ms']) / 1000, 2) . 's'
+                    : intval($child['duration_ms'] ?? 0) . 'ms';
+                $children[] = $child;
+            }
+        }
+
+        return $this->success('success', [
+            'run' => $run,
+            'logs' => $logs,
+            'parent' => $parent,
+            'children' => $children,
+        ]);
+    }
+
+    /**
+     * 运行概览
+     */
+    public function overview()
+    {
+        $today = (int)strtotime(date('Y-m-d 00:00:00'));
+        $enabled = $this->CrontabModel->where('status', 1)->where('shopid', $this->shopid)->count();
+        $success = CrontabRun::where('shopid', $this->shopid)->where('status', 2)
+            ->where('create_time', '>=', $today)->count();
+        $failed = CrontabRun::where('shopid', $this->shopid)->whereIn('status', [3, 6])
+            ->where('create_time', '>=', $today)->count();
+
+        $workers = CrontabWorker::active();
+        usort($workers, function ($a, $b) {
+            return intval($b['last_heartbeat_at'] ?? 0) <=> intval($a['last_heartbeat_at'] ?? 0);
+        });
+        $worker = $workers[0] ?? null;
+
+        // 调度器加载的是全库任务，配置版本必须用同一份全量任务计算；
+        // 若用本店任务对比全局 worker hash，多店场景下会恒为 stale。
+        $allTasks = $this->CrontabModel->where('status', 1)
+            ->field('id,shopid,execute,cycle,day,hour,minute,status')->select()->toArray();
+        $version = CrontabSchedule::configHash($allTasks);
+
+        return $this->success('success', [
+            'enabled' => $enabled,
+            'success_today' => $success,
+            'failed_today' => $failed,
+            'success_rate_today' => ($success + $failed) > 0 ? (int)round($success * 100 / ($success + $failed)) : null,
+            'worker' => $worker ? [
+                'worker_id' => $worker['worker_id'] ?? '',
+                'host' => $worker['host'] ?? '',
+                'pid' => intval($worker['pid'] ?? 0),
+                'last_heartbeat_at' => intval($worker['last_heartbeat_at'] ?? 0),
+                'last_heartbeat_str' => !empty($worker['last_heartbeat_at']) ? date('Y-m-d H:i:s', $worker['last_heartbeat_at']) : '',
+                'loaded_tasks' => intval($worker['loaded_tasks'] ?? 0),
+                'config_version' => $worker['config_version'] ?? '',
+            ] : null,
+            'worker_alive' => $worker ? (time() - intval($worker['last_heartbeat_at'] ?? 0) <= 180) : false,
+            'config_stale' => $worker ? (($worker['config_version'] ?? '') !== $version) : false,
+        ]);
+    }
+
+    /**
+     * 告警规则读取/保存
+     */
+    public function alertRule()
+    {
+        $cid = input('cid', 0, 'intval');
+        if (request()->isPost()) {
+            $scope = input('scope', 'global', 'trim');
+            if (!in_array($scope, ['global', 'shop', 'task'], true)) {
+                return $this->error('规则范围不合法');
+            }
+            if ($scope === 'global' && intval($this->shopid) !== 0) {
+                return $this->error('无权修改全局规则');
+            }
+            if ($scope === 'task' && !$this->checkTaskOwner($cid)) {
+                return $this->error('任务不存在或无权配置');
+            }
+            $channels = input('channels/a', []);
+            if (empty($channels)) {
+                $channels = ['inbox'];
+            }
+            CrontabAlertRule::saveRule([
+                'id'               => input('id', 0, 'intval'),
+                'scope'            => $scope,
+                'shopid'           => $scope === 'global' ? 0 : intval($this->shopid),
+                'cid'              => $scope === 'task' ? $cid : 0,
+                'channels'         => $channels,
+                'receivers'        => input('receivers/a', []),
+                'threshold'        => input('threshold', 1, 'intval'),
+                'window_minutes'   => input('window_minutes', 30, 'intval'),
+                'cooldown_minutes' => input('cooldown_minutes', 30, 'intval'),
+                'severity'         => input('severity', 'warning', 'trim'),
+                'status'           => input('status', 1, 'intval'),
+            ]);
+
+            return $this->success('保存成功');
+        }
+
+        return $this->success('success', ['rules' => CrontabAlertRule::allForTask(intval($this->shopid), $cid)]);
+    }
+
+    /**
+     * 依赖关系读取/保存
+     */
+    public function dependency()
+    {
+        $cid = input('cid', 0, 'intval');
+        $task = $cid > 0 ? $this->CrontabModel->where('id', $cid)->field('id,shopid,title')->find() : null;
+        if (!$task || intval($task['shopid']) !== intval($this->shopid)) {
+            return $this->error('任务不存在或无权配置');
+        }
+        $taskShopid = intval($task['shopid']);
+
+        if (!request()->isPost()) {
+            $edges = CrontabDependency::allEdges($taskShopid, $cid);
+            $titles = [];
+            if ($edges) {
+                $upstreamIds = array_values(array_unique(array_map(static fn($e) => intval($e['depends_on_cid']), $edges)));
+                $rows = $this->CrontabModel->whereIn('id', $upstreamIds)->field('id,title,status,cycle')->select();
+                foreach ($rows as $row) {
+                    $titles[intval($row['id'])] = [
+                        'title'  => (string)$row['title'],
+                        'status' => intval($row['status']),
+                        'cycle'  => (string)$row['cycle'],
+                    ];
+                }
+            }
+            foreach ($edges as &$edge) {
+                $up = intval($edge['depends_on_cid']);
+                $edge['upstream_title'] = $titles[$up]['title'] ?? ('任务 #' . $up);
+                $edge['upstream_status'] = $titles[$up]['status'] ?? -1;
+                $edge['upstream_cycle'] = $titles[$up]['cycle'] ?? '';
+            }
+            unset($edge);
+
+            return $this->success('success', ['edges' => $edges]);
+        }
+
+        $raw = input('edges', []);
+        if (!is_array($raw)) {
+            return $this->error('依赖参数格式不正确');
+        }
+        $raw = array_slice($raw, 0, 20);
+        $clean = [];
+        $seen = [];
+        foreach ($raw as $edge) {
+            $upstream = intval($edge['depends_on_cid'] ?? 0);
+            if ($upstream <= 0 || $upstream === $cid || isset($seen[$upstream])) {
+                continue;
+            }
+            $upTask = $this->CrontabModel->where('id', $upstream)->field('id,shopid,title')->find();
+            if (!$upTask) {
+                return $this->error('上游任务 #' . $upstream . ' 不存在');
+            }
+            if (intval($upTask['shopid']) !== $taskShopid) {
+                return $this->error('上游任务 #' . $upstream . ' 不属于当前店铺');
+            }
+            try {
+                if (CrontabDependency::wouldCycle($taskShopid, $cid, $upstream)) {
+                    return $this->error('依赖关系会形成环：任务 #' . $upstream . ' 已直接或间接依赖当前任务');
+                }
+            } catch (\Throwable $e) {
+                return $this->error('依赖关系校验失败，请稍后重试');
+            }
+            $seen[$upstream] = true;
+            $clean[] = [
+                'depends_on_cid'  => $upstream,
+                'mode'            => in_array($edge['mode'] ?? '', ['all_success', 'any_success', 'always'], true)
+                    ? $edge['mode'] : 'all_success',
+                'max_wait_minutes' => min(1440, max(1, intval($edge['max_wait_minutes'] ?? 60))),
+                'enabled'         => intval($edge['enabled'] ?? 1) === 1 ? 1 : 0,
+            ];
+        }
+
+        try {
+            CrontabDependency::saveEdges($taskShopid, $cid, $clean);
+        } catch (\Throwable $e) {
+            return $this->error('保存失败：' . $e->getMessage());
+        }
+
+        return $this->success('保存成功');
+    }
+
+    protected function runStatusText(int $status): string
+    {
+        $map = [
+            0 => '排队', 1 => '运行中', 2 => '成功', 3 => '失败',
+            4 => '阻断', 5 => '跳过', 6 => '超时',
+        ];
+
+        return $map[$status] ?? '未知';
+    }
+
+    /**
+     * 当前操作人信息
+     */
+    protected function operatorInfo(): array
+    {
+        $uid = (int)get_uid();
+        $name = '';
+        if ($uid > 0) {
+            $user = query_user($uid, ['nickname', 'username']);
+            if (is_array($user)) {
+                $name = (string)($user['nickname'] ?? '') ?: (string)($user['username'] ?? '');
+            }
+        }
+
+        return [$uid, $name];
+    }
+
+    /**
+     * 立即执行 / 按时间窗补跑：先落 queued 记录，由调度器拉取
+     */
+    public function run()
+    {
+        $cid = input('id', 0, 'intval');
+        $reason = input('reason', '', 'trim');
+        if ($reason === '') {
+            return $this->error('请填写执行原因');
+        }
+        if (!$this->checkTaskOwner($cid)) {
+            return $this->error('任务不存在或无权执行');
+        }
+        $task = $this->CrontabModel->where('id', $cid)
+            ->field('id,shopid,execute,cycle,day,hour,minute,status')->find();
+        if (intval($task['status'] ?? 0) !== 1) {
+            return $this->error('任务未启用，无法执行');
+        }
+
+        $now = time();
+        $pending = Db::name('crontab_run')->where('cid', $cid)
+            ->where('trigger_type', 'manual')->where('status', CrontabRun::STATUS_QUEUED)
+            ->where('create_time', '>', $now - 60)->find();
+        if ($pending) {
+            return $this->error('已有待执行的手动任务，请稍后再试');
+        }
+        $anchor = $now;
+        $cycleKey = CrontabSchedule::cycleKey($task->toArray(), $anchor);
+        $attempt = 1 + (int)Db::name('crontab_run')
+            ->where('cid', $cid)->where('trigger_type', 'manual')->where('cycle_key', $cycleKey)->max('attempt');
+
+        $params = input('params', []);
+        if (is_string($params)) {
+            $decoded = json_decode($params, true);
+            $params = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($params)) {
+            $params = [];
+        }
+
+        [$operatorId, $operatorName] = $this->operatorInfo();
+        $runNo = CrontabRun::makeRunNo();
+        CrontabRun::add([
+            'run_no'       => $runNo,
+            'shopid'       => intval($task['shopid']),
+            'cid'          => $cid,
+            'execute'      => (string)$task['execute'],
+            'trigger_type' => 'manual',
+            'cycle_key'    => $cycleKey,
+            'attempt'      => $attempt,
+            'status'       => CrontabRun::STATUS_QUEUED,
+            'scheduled_at' => $now,
+            'params'       => json_encode($params, JSON_UNESCAPED_UNICODE),
+            'operator_id'  => $operatorId,
+            'operator_name'=> $operatorName,
+            'reason'       => mb_substr($reason, 0, 255),
+        ]);
+
+        return $this->success('已加入执行队列', ['run_no' => $runNo]);
+    }
+
+    /**
+     * 基于失败/超时/阻断记录补跑
+     */
+    public function runRetry()
+    {
+        $runId = input('run_id', 0, 'intval');
+        $reason = input('reason', '', 'trim');
+        if ($reason === '') {
+            return $this->error('请填写补跑原因');
+        }
+        $run = CrontabRun::where('id', $runId)->find();
+        if (!$run || intval($run['shopid'] ?? -1) !== intval($this->shopid)) {
+            return $this->error('运行记录不存在或无权补跑');
+        }
+        if (!in_array(intval($run['status'] ?? -1), [3, 4, 6], true)) {
+            return $this->error('仅失败、阻断或超时的记录可以补跑');
+        }
+        $cid = intval($run['cid'] ?? 0);
+        if (!$this->checkTaskOwner($cid)) {
+            return $this->error('任务不存在或无权执行');
+        }
+        $task = $this->CrontabModel->where('id', $cid)
+            ->field('id,shopid,execute,cycle,day,hour,minute,status')->find();
+        if (intval($task['status'] ?? 0) !== 1) {
+            return $this->error('任务未启用，无法补跑');
+        }
+
+        $pending = Db::name('crontab_run')->where('cid', $cid)
+            ->where('trigger_type', 'manual')->where('status', CrontabRun::STATUS_QUEUED)
+            ->where('create_time', '>', time() - 60)->find();
+        if ($pending) {
+            return $this->error('已有待执行的手动任务，请稍后再试');
+        }
+        $cycleKey = (string)($run['cycle_key'] ?? '');
+        $attempt = max(
+            intval($run['attempt'] ?? 1) + 1,
+            1 + (int)Db::name('crontab_run')
+                ->where('cid', $cid)->where('trigger_type', 'manual')->where('cycle_key', $cycleKey)->max('attempt')
+        );
+        $params = json_decode((string)($run['params'] ?? ''), true);
+        $params = is_array($params) ? $params : [];
+
+        [$operatorId, $operatorName] = $this->operatorInfo();
+        $runNo = CrontabRun::makeRunNo();
+        CrontabRun::add([
+            'run_no'        => $runNo,
+            'shopid'        => intval($task['shopid']),
+            'cid'           => $cid,
+            'execute'       => (string)$task['execute'],
+            'trigger_type'  => 'manual',
+            'cycle_key'     => $cycleKey,
+            'attempt'       => $attempt,
+            'parent_run_id' => $runId,
+            'status'        => CrontabRun::STATUS_QUEUED,
+            'scheduled_at'  => time(),
+            'params'        => json_encode($params, JSON_UNESCAPED_UNICODE),
+            'operator_id'   => $operatorId,
+            'operator_name' => $operatorName,
+            'reason'        => mb_substr($reason, 0, 255),
+        ]);
+
+        return $this->success('已加入补跑队列', ['run_no' => $runNo]);
     }
 
     /**

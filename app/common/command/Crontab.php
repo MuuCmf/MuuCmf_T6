@@ -8,10 +8,15 @@ use think\console\input\Argument;
 use think\console\input\Option;
 use think\console\Output;
 use think\facade\Db;
+use think\facade\Log;
 use Workerman\Lib\Timer;
 use Workerman\Worker;
 use app\common\model\Crontab as CrontabModel;
 use app\common\model\CrontabLog;
+use app\common\model\CrontabRun;
+use app\common\model\CrontabWorker;
+use app\common\service\CrontabRunner;
+use app\common\service\CrontabSchedule;
 
 class Crontab extends Command
 {
@@ -21,8 +26,8 @@ class Crontab extends Command
     protected $interval;
     protected $CrontabModel; //计划任务模型
 
-    /** 任务执行类最小间隔（秒），防止 0/负值导致 Timer 高频风暴 */
-    const MIN_INTERVAL = 60;
+    /** 管理端排队记录的有效期（秒）：超过后不再执行，避免调度器恢复后补跑很早以前的手动任务 */
+    const QUEUE_EXPIRE = 1800;
 
     /** 模块安装状态缓存有效期（秒）：运行中卸载模块后最迟一个周期内停止调度 */
     const MODULE_CACHE_TTL = 60;
@@ -35,6 +40,12 @@ class Crontab extends Command
 
     /** 模块安装状态缓存时间戳 */
     protected $moduleSetupCacheAt = 0;
+
+    /** 当前 worker 加载的任务数 */
+    protected $loadedTasks = 0;
+
+    /** 当前启用任务配置版本 */
+    protected $configVersion = '';
 
     public function __construct()
     {
@@ -293,53 +304,89 @@ class Crontab extends Command
     }
 
     /**
-     * 安全执行任务：异常不中断调度循环，结果记入任务日志
+     * 安全执行任务：统一委托 CrontabRunner，异常不中断调度循环
      *
      * @param array $task
      * @return void
      */
     protected function runTask(array $task)
     {
-        $shopid = intval($task['shopid'] ?? 0);
-        $task_id = intval($task['id'] ?? 0);
-        $execute = (string)($task['execute'] ?? '');
+        $now = time();
+        $slot = CrontabSchedule::slotAt($task, $now);
+        CrontabRunner::run(intval($task['id'] ?? 0), [
+            'trigger_type' => 'schedule',
+            'scheduled_at' => $slot,
+            'cycle_key'    => CrontabSchedule::cycleKey($task, $slot),
+        ]);
+    }
 
-        // 执行类校验（命名空间白名单 + 类存在性）
-        if (!$this->isValidTaskClass($execute)) {
-            CrontabLog::addLog([
-                'shopid' => $shopid,
-                'cid'    => $task_id,
-                'description' => '任务执行类不合法或不存在: ' . substr($execute, 0, 120),
-                'status' => 0,
-            ]);
-            return;
-        }
+    /**
+     * 写调度器心跳（只写不判，超时判定交给独立看门狗）
+     */
+    public function heartbeat()
+    {
+        $host = (string)(gethostname() ?: 'localhost');
+        CrontabWorker::heartbeat(
+            $host . '_' . getmypid(),
+            (int)getmypid(),
+            $host,
+            $this->loadedTasks,
+            $this->configVersion
+        );
+    }
 
-        // 所属模块未安装（任务行是卸载残留）时不执行，避免未安装模块的代码仍在后台跑
-        if (!$this->isModuleInstalled($execute)) {
-            return;
-        }
-
+    /**
+     * 拉取管理端提交的 queued 运行记录
+     */
+    public function pollQueued()
+    {
         try {
-            $handler = new $execute();
-            if (!method_exists($handler, 'handle')) {
-                CrontabLog::addLog([
-                    'shopid' => $shopid,
-                    'cid'    => $task_id,
-                    'description' => '任务类缺少 handle 方法: ' . substr($execute, 0, 120),
-                    'status' => 0,
-                ]);
-                return;
-            }
-            $handler->handle($shopid, $task_id);
+            $rows = CrontabRun::where('status', CrontabRun::STATUS_QUEUED)
+                ->order('id', 'asc')
+                ->limit(20)
+                ->select();
         } catch (\Throwable $e) {
-            // 任务异常不允许拖垮整个调度循环
-            CrontabLog::addLog([
-                'shopid' => $shopid,
-                'cid'    => $task_id,
-                'description' => '任务执行异常: ' . mb_substr($e->getMessage(), 0, 200),
-                'status' => 0,
-            ]);
+            Log::warning('[crontab] 拉取排队运行记录失败：' . $e->getMessage());
+            return;
+        }
+
+        foreach ($rows as $row) {
+            $data = $row->toArray();
+            $runNo = (string)($data['run_no'] ?? '');
+            if ($runNo === '') {
+                continue;
+            }
+            $createdAt = intval($data['create_time'] ?? 0);
+            if ($createdAt > 0 && time() - $createdAt > self::QUEUE_EXPIRE) {
+                try {
+                    CrontabRun::updateByRunNo($runNo, [
+                        'status'      => CrontabRun::STATUS_SKIPPED,
+                        'finished_at' => time(),
+                        'error_msg'   => '排队超过 ' . intdiv(self::QUEUE_EXPIRE, 60) . ' 分钟未执行，已失效',
+                    ]);
+                } catch (\Throwable $e) {
+                    Log::warning('[crontab] 过期排队记录收口失败：run_no=' . $runNo . ' ' . $e->getMessage());
+                }
+                continue;
+            }
+
+            $params = json_decode((string)($data['params'] ?? ''), true);
+            try {
+                CrontabRunner::run(intval($data['cid']), [
+                    'trigger_type'  => (string)($data['trigger_type'] ?? 'manual'),
+                    'scheduled_at'  => intval($data['scheduled_at'] ?? time()),
+                    'cycle_key'     => (string)($data['cycle_key'] ?? ''),
+                    'attempt'       => intval($data['attempt'] ?? 1),
+                    'run_no'        => $runNo,
+                    'params'        => is_array($params) ? $params : [],
+                    'parent_run_id' => intval($data['parent_run_id'] ?? 0),
+                    'operator_id'   => intval($data['operator_id'] ?? 0),
+                    'operator_name' => (string)($data['operator_name'] ?? ''),
+                    'reason'        => (string)($data['reason'] ?? ''),
+                ]);
+            } catch (\Throwable $e) {
+                Log::warning('[crontab] 执行排队任务失败：run_no=' . $runNo . ' ' . $e->getMessage());
+            }
         }
     }
 
@@ -358,7 +405,11 @@ class Crontab extends Command
         $map = [
             ['status', '=', 1]
         ];
-        $task_list = $this->CrontabModel->where($map)->field('id,shopid,execute,cycle,day,hour,minute')->select()->toArray();
+        $task_list = $this->CrontabModel->where($map)->field('id,shopid,execute,cycle,day,hour,minute,status')->select()->toArray();
+        $this->loadedTasks = count($task_list);
+        $this->configVersion = CrontabSchedule::configHash($task_list);
+        Timer::add(60, [$this, 'heartbeat']);
+        Timer::add(5, [$this, 'pollQueued']);
         foreach ($task_list as $index => $task) {
             //任务执行类合法性前置校验：不合法直接跳过，避免 fatal error 拖垮调度器
             if (!$this->isValidTaskClass($task['execute'])) {
@@ -374,55 +425,21 @@ class Crontab extends Command
             if (!$this->isModuleInstalled($task['execute'])) {
                 continue;
             }
-            //格式化天
-            $d = max(0, intval($task['day']));
-            //格式化小时
-            $h = max(0, min(23, intval($task['hour'])));
-            //格式化分钟
-            $i = max(0, min(59, intval($task['minute'])));
-
-            switch ($task['cycle']) {
-                case 'month': //每月执行
-                    $d = max(1, min(31, $d));
-                    $rule = "{$i} {$h} {$d} * *";
-                    break;
-                case 'day': //每天执行
-                    $rule = "{$i} {$h} * * *";
-                    break;
-                case 'hour': //每小时执行
-                    $rule = "{$i} * * * *";
-                    break;
-                default:
-                    //N段时间执行
-                    switch ($task['cycle']) {
-                        case 'day-n': //n天执行
-                            $time_interval = ($d * 24 * 60 * 60) + ($h * 60 * 60) + (60 * $i);
-                            break;
-                        case 'hour-n': //n小时执行
-                            $time_interval = ($h * 60 * 60) + (60 * $i);
-                            break;
-                        case 'minute-n': //n分钟执行
-                            $time_interval = $i * 60;
-                            break;
-                        default:
-                            $time_interval = self::MIN_INTERVAL;
-                            break;
-                    }
-                    //间隔下限保护：防止 0/负间隔导致 Timer 高频死循环
-                    $time_interval = max(self::MIN_INTERVAL, $time_interval);
-                    Timer::add($time_interval, function () use ($task) {
-                        $this->runTask($task); //处理任务（带校验与异常容错）
-                    });
-                    $rule = false;
-                    break;
-            }
-            //完整日期任务
-            if ($rule) {
-                //加载任务
+            // 统一由 CrontabSchedule 生成规则，避免调度器与页面/计算逻辑各写一套（此前 week 会落到 60 秒间隔）
+            $rule = CrontabSchedule::toRule($task);
+            if ($rule !== null) {
+                //完整日期任务
                 new \Workerman\Crontab\Crontab($rule, function () use ($task) {
                     $this->runTask($task); //处理任务（带校验与异常容错）
                 });
+                continue;
             }
+
+            //N段时间执行
+            $time_interval = CrontabSchedule::intervalSeconds($task);
+            Timer::add($time_interval, function () use ($task) {
+                $this->runTask($task); //处理任务（带校验与异常容错）
+            });
         }
     }
 }

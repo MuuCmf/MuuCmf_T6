@@ -1077,7 +1077,7 @@ SET @sql := IF(@idx = 0,
   'SELECT 1');
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
--- 执行后必须清理字段缓存，否则 fields_strict 会报“数据表字段不存在:[is_archived]”
+-- 执行后必须清理字段缓存，否则 fields_strict 会报"数据表字段不存在:[is_archived]"
 -- 命令：php think clear --cache
 
 -- ============================================================
@@ -1095,7 +1095,7 @@ INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, 
 -- 图形验证码 / 验证码发送滑块验证 配置项
 -- 生成日期：2026-12-01
 -- 兼容：MySQL 5.7 / 8.0；可重复执行（幂等）
--- 说明：1) 明确“图形验证码”语义，避免只写“验证码”产生歧义
+-- 说明：1) 明确"图形验证码"语义，避免只写"验证码"产生歧义
 --       2) 新增「验证码发送滑块验证」开关（用户分组）
 -- ============================================================
 
@@ -1131,5 +1131,111 @@ SET `type` = 'radio',
     `status` = 1,
     `sort` = 2
 WHERE `name` = 'SLIDER_ENABLED';
+
+-- ============================================================
+-- 定时任务可视化增强（v1.1）
+-- ============================================================
+
+SET @col_exists = (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_crontab_log' AND COLUMN_NAME = 'run_no');
+SET @sql = IF(@col_exists = 0,
+  'ALTER TABLE `muucmf_crontab_log` ADD COLUMN `run_no` varchar(64) NOT NULL DEFAULT '''' COMMENT ''关联运行记录编号'' AFTER `cid`, ADD KEY `idx_run_no` (`run_no`)',
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+CREATE TABLE IF NOT EXISTS `muucmf_crontab_run` (
+  `id` int(11) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `run_no` varchar(64) NOT NULL DEFAULT '' COMMENT '全局唯一执行号',
+  `shopid` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '店铺ID',
+  `cid` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '任务ID',
+  `execute` varchar(200) NOT NULL DEFAULT '' COMMENT '执行类',
+  `trigger_type` varchar(16) NOT NULL DEFAULT 'schedule' COMMENT 'schedule/manual/dependency/api',
+  `cycle_key` varchar(64) NOT NULL DEFAULT '' COMMENT '同任务同周期锚点',
+  `attempt` int(11) UNSIGNED NOT NULL DEFAULT '1' COMMENT '同周期第几次执行',
+  `parent_run_id` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '上游运行记录ID',
+  `status` tinyint(2) NOT NULL DEFAULT '0' COMMENT '0排队1运行2成功3失败4阻断5跳过6超时',
+  `scheduled_at` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '计划执行时间',
+  `started_at` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '开始时间',
+  `finished_at` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '结束时间',
+  `duration_ms` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '耗时毫秒',
+  `error_msg` text COMMENT '错误信息',
+  `result_summary` text COMMENT '结果摘要',
+  `params` text COMMENT '补跑参数（脱敏后）',
+  `operator_id` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '操作人UID',
+  `operator_name` varchar(50) NOT NULL DEFAULT '' COMMENT '操作人名称',
+  `reason` varchar(255) NOT NULL DEFAULT '' COMMENT '操作原因',
+  `create_time` int(11) UNSIGNED NOT NULL COMMENT '创建时间',
+  `update_time` int(11) UNSIGNED NOT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_run_no` (`run_no`),
+  KEY `idx_cid_cycle` (`cid`, `cycle_key`, `trigger_type`, `attempt`),
+  KEY `idx_cid_time` (`cid`, `create_time`),
+  KEY `idx_shop_status` (`shopid`, `status`, `create_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务运行记录表';
+
+CREATE TABLE IF NOT EXISTS `muucmf_crontab_alert_rule` (
+  `id` int(11) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `scope` varchar(16) NOT NULL DEFAULT 'global' COMMENT 'global/shop/task',
+  `shopid` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '店铺ID',
+  `cid` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '任务ID',
+  `channels` varchar(255) NOT NULL DEFAULT '' COMMENT '通知渠道',
+  `receivers` text COMMENT '接收人配置',
+  `threshold` tinyint(2) NOT NULL DEFAULT '1' COMMENT '连续失败阈值',
+  `window_minutes` int(11) NOT NULL DEFAULT '30' COMMENT '聚合窗口分钟',
+  `cooldown_minutes` int(11) NOT NULL DEFAULT '30' COMMENT '冷却分钟',
+  `severity` varchar(16) NOT NULL DEFAULT 'warning' COMMENT '级别',
+  `consecutive_failures` int(11) NOT NULL DEFAULT '0' COMMENT '连续失败次数',
+  `last_alert_at` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '上次告警时间',
+  `last_recover_at` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '上次恢复时间',
+  `status` tinyint(2) NOT NULL DEFAULT '1' COMMENT '0禁用1启用',
+  `create_time` int(11) UNSIGNED NOT NULL COMMENT '创建时间',
+  `update_time` int(11) UNSIGNED NOT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_scope` (`scope`, `shopid`, `cid`, `status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务告警规则表';
+
+CREATE TABLE IF NOT EXISTS `muucmf_crontab_dependency` (
+  `id` int(11) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `shopid` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '店铺ID',
+  `cid` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '当前任务ID',
+  `depends_on_cid` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '上游任务ID',
+  `mode` varchar(16) NOT NULL DEFAULT 'all_success' COMMENT 'all_success/any_success/always',
+  `max_wait_minutes` int(11) NOT NULL DEFAULT '60' COMMENT '最长等待分钟',
+  `enabled` tinyint(2) NOT NULL DEFAULT '1' COMMENT '0禁用1启用',
+  `create_time` int(11) UNSIGNED NOT NULL COMMENT '创建时间',
+  `update_time` int(11) UNSIGNED NOT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_edge` (`shopid`, `cid`, `depends_on_cid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务依赖关系表';
+
+CREATE TABLE IF NOT EXISTS `muucmf_crontab_worker` (
+  `id` int(11) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `worker_id` varchar(100) NOT NULL DEFAULT '' COMMENT 'host_pid',
+  `pid` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '进程号',
+  `host` varchar(100) NOT NULL DEFAULT '' COMMENT '主机名',
+  `last_heartbeat_at` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '最后心跳时间',
+  `loaded_tasks` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '已加载任务数',
+  `config_version` varchar(64) NOT NULL DEFAULT '' COMMENT '任务配置版本',
+  `status` tinyint(2) NOT NULL DEFAULT '1' COMMENT '0停止1运行',
+  `create_time` int(11) UNSIGNED NOT NULL COMMENT '创建时间',
+  `update_time` int(11) UNSIGNED NOT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_worker` (`worker_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='计划任务调度器心跳表';
+
+INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`)
+SELECT m.id, m.title, m.pid, m.sort, m.url, m.hide, m.type, m.tip, m.`group`, m.is_dev, m.icon, m.module
+FROM (
+  SELECT 'D45BDF8B-BC2F-4698-A98D-34DB1CDE4BFC' AS id, '运行记录' AS title, '9046DAB8-73C9-74CF-B95B-6110A41BF43D' AS pid, 1 AS sort, 'admin/crontab/runs' AS url, 1 AS hide, 0 AS type, '' AS tip, '' AS `group`, 0 AS is_dev, '' AS icon, 'admin' AS module
+  UNION ALL SELECT 'B80DFC23-D10A-41C4-8817-1D1B85E9E451', '运行详情', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 2, 'admin/crontab/rundetail', 1, 0, '', '', 0, '', 'admin'
+  UNION ALL SELECT 'A36ABAA1-8EFF-42D4-A5BC-894982829F7E', '立即执行', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 3, 'admin/crontab/run', 1, 0, '', '', 0, '', 'admin'
+  UNION ALL SELECT 'D948D771-DE71-44FD-BB48-EAD5CFF1CE92', '失败补跑', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 4, 'admin/crontab/runretry', 1, 0, '', '', 0, '', 'admin'
+  UNION ALL SELECT 'A54A2239-F302-482C-B277-A3C22670E1BB', '运行概览', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 5, 'admin/crontab/overview', 1, 0, '', '', 0, '', 'admin'
+  UNION ALL SELECT '06EFCB96-76C8-4A90-B674-B6964B90998A', '告警规则', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 6, 'admin/crontab/alertrule', 1, 0, '', '', 0, '', 'admin'
+  UNION ALL SELECT '509AB4EF-D0CF-4455-BC2A-1F9CDE25437D', '依赖配置', '9046DAB8-73C9-74CF-B95B-6110A41BF43D', 7, 'admin/crontab/dependency', 1, 0, '', '', 0, '', 'admin'
+) AS m
+WHERE NOT EXISTS (SELECT 1 FROM `muucmf_menu` x WHERE x.id = m.id);
 
 

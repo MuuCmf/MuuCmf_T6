@@ -92,6 +92,13 @@ Route::group('crontab', function () {
     Route::post('status', 'admin/Crontab/status');
     Route::post('clear', 'admin/Crontab/clear');
     Route::get('log', 'admin/Crontab/log');
+    Route::get('runs', 'admin/Crontab/runs');
+    Route::get('rundetail', 'admin/Crontab/runDetail');
+    Route::get('overview', 'admin/Crontab/overview');
+    Route::post('run', 'admin/Crontab/run');
+    Route::post('runretry', 'admin/Crontab/runRetry');
+    Route::any('alertrule', 'admin/Crontab/alertRule');
+    Route::any('dependency', 'admin/Crontab/dependency');
 });
 
 // 抖音小程序管理

@@ -2,6 +2,8 @@
 
 namespace app\common\model;
 
+use think\facade\Db;
+
 /**
  * 计划任务日志
  */
@@ -11,13 +13,25 @@ class CrontabLog extends Base
 
     public static function addLog($params)
     {
+        $now = time();
         $data = [
             'shopid'    =>  isset($params['shopid']) ? intval($params['shopid']) : 0,
             'cid'       =>  isset($params['cid']) ? intval($params['cid']) : 0,
+            'run_no'    =>  isset($params['run_no']) ? mb_substr((string)$params['run_no'], 0, 64) : '',
             'description'   =>  mb_substr((string)($params['description'] ?? ''), 0, 500),
             'status'    =>  isset($params['status']) ? intval($params['status']) : 1,
+            'create_time'   => $now,
+            'update_time'   => $now,
         ];
-        return (new self())->edit($data);
+        // 使用原生 INSERT：ORM 的表结构缓存可能在升级前生成，会静默丢弃新增的 run_no 字段
+        $table = Db::name('crontab_log')->getTable();
+        return Db::execute(
+            "INSERT INTO `{$table}` (`shopid`,`cid`,`run_no`,`description`,`status`,`create_time`,`update_time`) VALUES (?,?,?,?,?,?,?)",
+            [
+                $data['shopid'], $data['cid'], $data['run_no'], $data['description'],
+                $data['status'], $data['create_time'], $data['update_time'],
+            ]
+        );
     }
 
     /**

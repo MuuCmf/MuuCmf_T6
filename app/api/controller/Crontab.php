@@ -3,9 +3,9 @@
 namespace app\api\controller;
 
 use app\common\controller\Api;
-use app\common\crontab\Orders as OrdersTask;
-use app\common\crontab\Evaluate as EvaluateTask;
 use app\common\model\CrontabLog;
+use app\common\model\CrontabRun;
+use app\common\service\CrontabRunner;
 
 /**
  * 订单自动取消/自动评价
@@ -64,10 +64,10 @@ class Crontab extends Api
             ]);
         }
         try {
-            $result = (new OrdersTask())->handle(intval($this->shopid), $this->taskId(5));
+            $result = CrontabRunner::run($this->taskId(5), ['trigger_type' => 'api']);
             return json([
-                'code' => $result ? 200 : 0,
-                'msg' => $result ? 'success' : '处理失败',
+                'code' => $result['success'] ? 200 : 0,
+                'msg' => $result['success'] ? 'success' : $result['message'],
             ]);
         } catch (\Throwable $e) {
             return json([
@@ -92,10 +92,10 @@ class Crontab extends Api
             ]);
         }
         try {
-            $result = (new EvaluateTask())->handle(intval($this->shopid), $this->taskId(3));
+            $result = CrontabRunner::run($this->taskId(3), ['trigger_type' => 'api']);
             return json([
-                'code' => $result ? 200 : 0,
-                'msg' => $result ? 'success' : '处理失败',
+                'code' => $result['success'] ? 200 : 0,
+                'msg' => $result['success'] ? 'success' : $result['message'],
             ]);
         } catch (\Throwable $e) {
             return json([
@@ -121,11 +121,12 @@ class Crontab extends Api
         }
         $days = intval(input('days', 180));
         try {
-            $deleted = CrontabLog::rotateLogs($days);
+            $logs = CrontabLog::rotateLogs($days);
+            $runs = CrontabRun::rotateLogs($days);
             return json([
                 'code' => 200,
                 'msg' => 'success',
-                'data' => ['deleted' => $deleted],
+                'data' => ['deleted' => $logs + $runs, 'logs' => $logs, 'runs' => $runs],
             ]);
         } catch (\Throwable $e) {
             return json([

@@ -379,6 +379,27 @@ class MessageSeed
                     ],
                 ],
             ],
+            [
+                'code'         => 'system.crontab_alert',
+                'app'          => 'common',
+                'scene'        => 'crontab_alert',
+                'name'         => '定时任务告警',
+                'description'  => '定时任务失败、阻断、超时、漏跑与恢复通知',
+                'level'        => MessageLevel::TRANSACTION,
+                'variables'    => ['title', 'task_title', 'task_id', 'run_no', 'status_text', 'error_msg', 'time'],
+                'fallback'     => ['inbox'],
+                'always_inbox' => 1,
+                'frequency'    => null,
+                // 默认发给平台管理员（uid=1），任务级规则可覆盖接收人
+                'targets'      => ['type' => 'uids', 'value' => [1]],
+                'channels'     => [
+                    'inbox' => [
+                        'title'   => '{{title}}',
+                        'content' => '<p>任务：{{task_title}}（ID {{task_id}}）</p><p>状态：{{status_text}}</p><p>执行号：{{run_no}}</p><p>时间：{{time}}</p><p>详情：{{error_msg}}</p>',
+                        'extra'   => ['type_code' => 'system'],
+                    ],
+                ],
+            ],
         ];
 
         // 一次取回已有模板（含默认接收人），避免后台每次请求都逐条查询
