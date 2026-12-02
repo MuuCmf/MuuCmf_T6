@@ -1,0 +1,1 @@
+import{Ur as r,vr as e}from"./ep-alert-DW7Szr-q.js";import{r as a}from"./index-5T3SJyvK.js";var t=a({},[["render",function(a,t){return r(),e("div")}]]);export{t as default};
