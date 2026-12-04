@@ -14,51 +14,38 @@ class Cloud
     }
 
     /**
-     * 授权请求
+     * 控制面请求（强制校验证书）
+     *
+     * 授权判定、快照、升级清单与上报都走这里：这些响应直接决定是否放行，
+     * 升级包 md5 也来自同一通道，不能退化为不校验证书的传输。
+     *
+     * @param string $url
+     * @param array  $post
+     * @param int    $timeout        请求总超时（秒）
+     * @param int    $connectTimeout 连接超时（秒）
+     * @return bool|string
      */
-    public function recordRequest()
+    public static function request(string $url, array $post = [], int $timeout = 10, int $connectTimeout = 3)
     {
-        $domain = request()->host();
-        $ip   = request()->ip();
-        $url = $this->api . 'request/record';
-        $post = [
-            'domain'  =>  $domain,
-            'ip' =>  $ip,
-            'channel' => 'T6'
-        ];
-        // S1：已激活则叠加签名参数，避免关闭 legacy 后请求记录被拒
-        try {
-            $post = array_merge($post, CloudSignature::payload('request.record'));
-        } catch (\Throwable $e) {
-            trace('cloud signature payload exception: ' . $e->getMessage(), 'error');
-        }
-        $result = curl_request($url, $post);
-        try {
-            $result = json_decode($result, true);
-            if (is_array($result) && $result['code'] == 0) {
-                return $result;
-            }
-        } catch (ValidateException $e) {
-            return false;
-        }
-
-        return true;
+        return curl_request($url, $post, '', 0, true, $timeout, $connectTimeout);
     }
 
     /**
      * 查询应用授权
      * app_name 应用唯一标识
      *
-     * S0-C 宽限期状态机：云端可达时沿用原判定、清空宽限状态并保存云端下发的策略；
-     * 云端不可达时按最近一次下发策略放行，超过宽限期返回 offline_expired（fail-closed）。
+     * 云端可达时沿用原判定；云端不可达时静默放行，仅记录日志。
+     * 后台使用不再依赖断网宽限，安装、升级、下载由云端接口自然拦截。
      * 缓存键追加激活态指纹，S1 激活后自动区分不同密钥实例。
      *
      * @param string $app_name 应用唯一标识
+     * @param int    $timeout  本次请求总超时（秒），批量兜底复核时可调低
      * @return array|bool
      */
-    public function needAuthorization($app_name)
+    public function needAuthorization($app_name, int $timeout = 5)
     {
-        $cacheKey = request()->host() . '_MUUCMF_CLOUD_AUTH_APP_' . $app_name
+        // 缓存键加 V2 版本号：升级后忽略旧版宽限期缓存的拒绝结果
+        $cacheKey = request()->host() . '_MUUCMF_CLOUD_AUTH_APP_V2_' . $app_name
             . '_' . substr(hash('sha256', (string)$this->activationFingerprint()), 0, 12);
         $cached = Cache::get($cacheKey);
         if ($cached !== null) {
@@ -79,7 +66,7 @@ class Cloud
             trace('cloud signature payload exception: ' . $e->getMessage(), 'error');
         }
         try {
-            $raw = curl_request($url, $post);
+            $raw = self::request($url, $post, $timeout);
         } catch (ValidateException $e) {
             trace('cloud auth request validate exception: ' . $e->getMessage(), 'error');
         } catch (\Throwable $e) {
@@ -89,31 +76,54 @@ class Cloud
         $decoded = is_string($raw) ? json_decode($raw, true) : null;
         $verdict = $this->classifyCloudResponse($decoded);
 
-        // 云端不可达或非预期响应：走持久化三态宽限，不再静默 fail-open
+        // 云端不可达或非预期响应：优先使用本地签名快照；无快照时按模式处理
         if ($verdict === 'unreachable') {
-            return $this->graceFallback($cacheKey);
+            if (LicenseSnapshot::mode() === LicenseSnapshot::MODE_OFF) {
+                trace('cloud auth unreachable, snapshot disabled, allow use', 'error');
+                Cache::tag('cloud_auth')->set($cacheKey, true, 60);
+                return true;
+            }
+            $snapshot = LicenseSnapshot::stateFor($app_name);
+            $gate = LicenseSnapshot::gateResult((string) $snapshot['state'], LicenseSnapshot::mode());
+            if ($gate === true) {
+                trace('cloud auth unreachable, snapshot state=' . $snapshot['state'] . ', allow use', 'error');
+                Cache::tag('cloud_auth')->set($cacheKey, true, 60);
+                return true;
+            }
+            trace('cloud auth unreachable, snapshot state=' . $snapshot['state'] . ', deny use', 'error');
+            Cache::tag('cloud_auth')->set($cacheKey, $gate, 60);
+            return $gate;
         }
 
-        // 云端可达：清空断网计数并保存云端下发策略；deny 立即拒绝，不受宽限保护
-        $this->clearAuthState();
-        $this->storeGracePolicy($decoded);
+        // 云端可达：deny 立即拒绝
         if ($verdict === 'deny') {
-            Cache::set($cacheKey, $decoded, 60);
+            $data = (string) ($decoded['data'] ?? '');
+            // 时间偏差不缓存：用户校时后应立即恢复，不能继续命中旧的拒绝结论
+            if ($data === 'clock_skew') {
+                return $decoded;
+            }
+            if (in_array($data, ['unactivated', 'sig_invalid', 'auth_code_invalid'], true)) {
+                LicenseSnapshot::invalidate();
+            } elseif ($data === 'tort') {
+                // 应用级未授权不代表整个域名快照失效，只触发一次带节流的刷新
+                LicenseSnapshot::ensureFresh(true);
+            }
+            Cache::tag('cloud_auth')->set($cacheKey, $decoded, 60);
             return $decoded;
         }
-        Cache::set($cacheKey, true, 60);
+        Cache::tag('cloud_auth')->set($cacheKey, true, 60);
         return true;
     }
 
     /**
      * 应用授权状态归一
      *
-     * 把 needAuthorization() 的返回收敛成统一状态，供进入应用、安装、升级共用：
-     * - ok                 授权有效，可使用、安装、升级
+     * 把 needAuthorization() 的返回收敛成统一状态，供进入应用、安装、升级、下载共用：
+     * - ok                 授权有效，可使用、安装、升级、下载
      * - unlicensed         未购买/盗版，禁止使用
-     * - expired            已购但到期，允许使用，禁止安装与升级
+     * - expired            已购但到期，允许继续使用，禁止安装、升级与下载
      * - invalid_activation 未激活/密钥/签名失效，禁止使用
-     * - offline_expired    云端不可达且超过宽限期，禁止使用
+     * - clock_skew         服务器时间偏差过大，禁止使用并提示校时
      *
      * @param string $app_name 应用唯一标识
      * @return array{state:string,msg:string,data:string}
@@ -143,35 +153,65 @@ class Cloud
 
     /**
      * 失败原因归类：优先使用云端显式 data 码，兼容旧云端按文案兜底
+     *
+     * 不能识别的错误统一归为 unknown，不再默认成 invalid_activation，
+     * 避免限量、参数错误、应用不存在等非授权问题把租户锁在门外。
      */
     protected function classifyAuthFailure(string $data, string $msg): string
     {
+        return $this->denyState(['data' => $data, 'msg' => $msg]) ?? 'unknown';
+    }
+
+    /**
+     * 解析云端拒绝响应中的授权状态
+     *
+     * 只识别授权维度的失败；参数错误、限流、应用不存在等业务错误返回 null，
+     * 由调用方按「云端不可判定」处理（回落快照或 observe 放行）。
+     *
+     * @param array $decoded
+     * @return string|null unlicensed|expired|invalid_activation|clock_skew
+     */
+    protected function denyState(array $decoded): ?string
+    {
+        $data = (string) ($decoded['data'] ?? '');
         switch ($data) {
             case 'tort':
                 return 'unlicensed';
             case 'end_auth':
                 return 'expired';
-            case 'offline_expired':
-                return 'offline_expired';
             case 'unactivated':
             case 'sig_invalid':
             case 'auth_code_invalid':
                 return 'invalid_activation';
+            case 'clock_skew':
+                return 'clock_skew';
         }
 
         // 旧云端只回文案时按关键字兜底，避免状态口径丢失
-        if ($msg !== '') {
-            if (strpos($msg, '到期') !== false || strpos($msg, '过期') !== false) {
-                return 'expired';
-            }
-            if (strpos($msg, '激活') !== false || strpos($msg, '签名') !== false || strpos($msg, '授权码') !== false) {
-                return 'invalid_activation';
-            }
-            if (strpos($msg, '授权') !== false) {
-                return 'unlicensed';
-            }
+        $msg = (string) ($decoded['msg'] ?? '');
+        if ($msg === '') {
+            return null;
         }
-        return 'invalid_activation';
+        if (strpos($msg, '时间戳') !== false || strpos($msg, '时间偏差') !== false
+            || strpos($msg, '校准服务器时间') !== false) {
+            return 'clock_skew';
+        }
+        if (strpos($msg, '到期') !== false || strpos($msg, '过期') !== false) {
+            return 'expired';
+        }
+        if (strpos($msg, '未授权') !== false
+            || strpos($msg, '没有该域名授权') !== false
+            || strpos($msg, '没有该应用的授权') !== false) {
+            return 'unlicensed';
+        }
+        if (strpos($msg, '激活') !== false || strpos($msg, '签名') !== false || strpos($msg, '授权码') !== false) {
+            return 'invalid_activation';
+        }
+        if (strpos($msg, '授权') !== false) {
+            return 'unlicensed';
+        }
+
+        return null;
     }
 
     /**
@@ -189,13 +229,16 @@ class Cloud
             if ($scene === 'upgrade') {
                 return '授权已到期，无法升级，请续费后重试';
             }
-            return '授权已到期，可继续使用当前版本，但无法安装或升级，请及时续费';
+            return '授权已到期，可继续使用当前版本，但无法安装、升级或下载，请及时续费';
         }
         if ($state === 'unlicensed') {
             return '未获取该应用授权，无法使用';
         }
-        if ($state === 'offline_expired') {
-            return '授权校验服务不可达且已超过宽限期，请检查网络后重新激活';
+        if ($state === 'clock_skew') {
+            return '服务器时间与云端偏差过大，请校准服务器时间后重试';
+        }
+        if ($state === 'unknown') {
+            return '云端授权状态暂时不可用，请稍后重试';
         }
         return '站点未激活或授权已失效，请重新激活后再使用';
     }
@@ -207,7 +250,7 @@ class Cloud
      * - ok：拿到授权状态
      * - denied：云端可达但凭证/参数被拒（如密钥失效），可按单应用口径复核
      * - unsupported：云端可达但返回非预期结构（如批量接口尚未部署），可按单应用口径复核
-     * - unreachable：网络不可达，调用方不应逐应用重试，避免列表页被多次超时拖慢
+     * - unreachable：云端不可判定（网络不可达或非授权错误），调用方不应逐应用重试，避免列表页被多次超时拖慢
      *
      * @param array $app_names 应用标识列表
      * @return array{status:string,apps:array}
@@ -232,7 +275,7 @@ class Cloud
         }
 
         try {
-            $raw = curl_request($url, $post);
+            $raw = self::request($url, $post, 5);
         } catch (ValidateException $e) {
             trace('cloud batch auth request validate exception: ' . $e->getMessage(), 'error');
             return ['status' => 'unreachable', 'apps' => []];
@@ -251,16 +294,32 @@ class Cloud
             return ['status' => $status, 'apps' => []];
         }
         if ((int) ($decoded['code'] ?? 0) !== 200) {
-            return ['status' => 'denied', 'apps' => []];
+            $data = (string) ($decoded['data'] ?? '');
+            $state = $this->denyState($decoded);
+            if ($state === null) {
+                // 限流、参数错误、批量接口异常等非授权错误：按不可判定处理，
+                // 不回落逐应用复核，避免一次批量失败放大成几十次云端请求
+                return [
+                    'status' => 'unreachable',
+                    'apps'   => [],
+                    'data'   => $data,
+                    'msg'    => (string) ($decoded['msg'] ?? ''),
+                ];
+            }
+            if (in_array($data, ['unactivated', 'sig_invalid', 'auth_code_invalid'], true)) {
+                LicenseSnapshot::invalidate();
+            }
+            return [
+                'status' => 'denied',
+                'apps'   => [],
+                'data'   => $data,
+                'msg'    => (string) ($decoded['msg'] ?? ''),
+            ];
         }
         $apps = $decoded['data']['apps'] ?? null;
         if (!is_array($apps)) {
             return ['status' => 'unsupported', 'apps' => []];
         }
-
-        // 云端可达：与单应用检测保持一致，清空断网宽限计数并保存云端下发策略
-        $this->clearAuthState();
-        $this->storeGracePolicy($decoded);
 
         $result = [];
         foreach ($apps as $name => $info) {
@@ -278,7 +337,50 @@ class Cloud
     }
 
     /**
+     * 拉取并保存本地授权快照
+     *
+     * 仅已激活站点可用；云端不可达、未激活、响应异常都返回 false，不抛异常。
+     *
+     * @return bool
+     */
+    public function fetchLicenseSnapshot(): bool
+    {
+        $payload = CloudSignature::payload('authorization.snapshot');
+        if (empty($payload)) {
+            return false;
+        }
+
+        try {
+            // 快照是后台请求路径上的补拉动作，失败必须快速返回，不能长时间阻塞
+            $raw = self::request($this->api . 'authorization/snapshot', $payload, 5);
+        } catch (ValidateException $e) {
+            trace('cloud snapshot request validate exception: ' . $e->getMessage(), 'error');
+            return false;
+        } catch (\Throwable $e) {
+            trace('cloud snapshot request exception: ' . $e->getMessage(), 'error');
+            return false;
+        }
+
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($decoded) || (int) ($decoded['code'] ?? 0) !== 200) {
+            trace('cloud snapshot response invalid', 'error');
+            return false;
+        }
+        $snapshot = $decoded['data']['license_snapshot'] ?? null;
+        if (!is_array($snapshot)) {
+            trace('cloud snapshot response missing license_snapshot', 'error');
+            return false;
+        }
+
+        return LicenseSnapshot::save($snapshot);
+    }
+
+    /**
      * 云端响应三分类（纯函数，供验收脚本直接断言）
+     *
+     * 只有明确的授权类失败才算 deny；参数错误、限流、应用不存在等
+     * 非授权错误按 unreachable 处理，交给快照或 observe 兜底，避免误锁租户。
+     *
      * @param mixed $decoded
      * @return string allow|deny|unreachable
      */
@@ -287,185 +389,11 @@ class Cloud
         if (!is_array($decoded) || !array_key_exists('code', $decoded)) {
             return 'unreachable';
         }
-        return (int)$decoded['code'] === 0 ? 'deny' : 'allow';
-    }
-
-    /**
-     * 宽限期三态判定（纯函数，不读写文件，便于验收脚本注入时间）
-     *
-     * @param array $state      上一次状态
-     * @param int   $now        当前时间戳
-     * @param int   $graceHours 宽限小时数，0 表示严格模式
-     * @return array{allow:bool,state:array}
-     */
-    public function graceDecision(array $state, int $now, int $graceHours): array
-    {
-        $normalized = [
-            'first_fail_at' => (int)($state['first_fail_at'] ?? 0),
-            'last_fail_at'  => (int)($state['last_fail_at'] ?? 0),
-            'fail_count'    => (int)($state['fail_count'] ?? 0),
-        ];
-        if ($normalized['first_fail_at'] <= 0 || $normalized['first_fail_at'] > $now) {
-            $normalized['first_fail_at'] = $now;
-        }
-        $normalized['last_fail_at'] = $now;
-        $normalized['fail_count']++;
-
-        $grace = $graceHours * 3600;
-        $allow = $grace > 0 && ($now - $normalized['first_fail_at']) <= $grace;
-        return ['allow' => $allow, 'state' => $normalized];
-    }
-
-    /**
-     * 云端不可达时的宽限处理：状态持久化到 data/cloud_auth_state.json
-     * @param string $cacheKey
-     * @return array|bool
-     */
-    private function graceFallback(string $cacheKey)
-    {
-        $decision = $this->graceDecision($this->authState(), time(), $this->gracePolicyHours());
-        $this->saveAuthState($decision['state']);
-
-        if ($decision['allow']) {
-            trace('cloud auth unreachable, within grace: ' . json_encode($decision['state']), 'error');
-            Cache::set($cacheKey, true, 60);
-            return true;
+        if ((int) $decoded['code'] !== 0) {
+            return 'allow';
         }
 
-        $denied = [
-            'code' => 0,
-            'msg'  => '授权校验服务不可达，已超过宽限期',
-            'data' => 'offline_expired',
-        ];
-        trace('cloud auth unreachable, grace exceeded: ' . json_encode($decision['state']), 'error');
-        Cache::set($cacheKey, $denied, 60);
-        return $denied;
-    }
-
-    /**
-     * 保存云端下发的宽限策略
-     *
-     * 租户端本地 config 会随代码交付给租户，可被直接修改；策略改由云端下发并持久化，
-     * 租户无法通过改本地配置延长离线可用时间。
-     *
-     * @param mixed $decoded 云端原始响应
-     */
-    protected function storeGracePolicy($decoded): void
-    {
-        if (!is_array($decoded)) {
-            return;
-        }
-        $data = $decoded['data'] ?? null;
-        if (!is_array($data) || !isset($data['policy']) || !is_array($data['policy'])) {
-            return;
-        }
-        $hours = $data['policy']['grace_hours'] ?? null;
-        if (!is_numeric($hours)) {
-            return;
-        }
-        try {
-            // 保留 30 天，避免租户长期离线后策略丢失；期间每次云端可达都会刷新
-            Cache::tag('cloud_policy')->set($this->gracePolicyKey(), self::normalizeGraceHours($hours), 30 * 86400);
-        } catch (\Throwable $e) {
-            trace('cloud policy cache write failed: ' . $e->getMessage(), 'error');
-        }
-    }
-
-    /**
-     * 最近一次云端下发的宽限小时数
-     *
-     * 未收到过策略时按 72 小时兜底；取值收敛到 0-168，0 表示严格模式（断网即拒）。
-     */
-    public function gracePolicyHours(): int
-    {
-        try {
-            $hours = Cache::get($this->gracePolicyKey());
-        } catch (\Throwable $e) {
-            return 72;
-        }
-        if ($hours === null || $hours === false || $hours === '') {
-            return 72;
-        }
-        return self::normalizeGraceHours($hours);
-    }
-
-    /**
-     * 宽限小时数收敛：非法值按 0 处理，超过 168（7 天）按 168 处理
-     *
-     * @param mixed $hours
-     */
-    protected static function normalizeGraceHours($hours): int
-    {
-        return max(0, min(168, (int) $hours));
-    }
-
-    /**
-     * 策略缓存键：按站点隔离，避免多站点共用同一 Redis 时互相覆盖
-     */
-    protected function gracePolicyKey(): string
-    {
-        return request()->host() . '_MUUCMF_CLOUD_POLICY_GRACE_HOURS';
-    }
-
-    /**
-     * 状态文件路径（与 public/ 同级，非 docroot）
-     * 多节点部署需放共享卷，或改写为 Redis key cloud_auth_state_<host>。
-     */
-    protected function authStateFile(): string
-    {
-        return root_path() . 'data/cloud_auth_state.json';
-    }
-
-    /**
-     * 读取状态文件：缺失、损坏时返回零值，下次写入自动修复
-     */
-    private function authState(): array
-    {
-        $file = $this->authStateFile();
-        $raw = is_file($file) ? (string)@file_get_contents($file) : '';
-        $data = json_decode($raw, true);
-        if (!is_array($data)) {
-            return ['first_fail_at' => 0, 'last_fail_at' => 0, 'fail_count' => 0];
-        }
-        return [
-            'first_fail_at' => (int)($data['first_fail_at'] ?? 0),
-            'last_fail_at'  => (int)($data['last_fail_at'] ?? 0),
-            'fail_count'    => (int)($data['fail_count'] ?? 0),
-        ];
-    }
-
-    /**
-     * .tmp -> rename 原子落盘，避免读到半截 JSON；只读 0640
-     */
-    private function saveAuthState(array $state): void
-    {
-        $file = $this->authStateFile();
-        $dir = dirname($file);
-        if (!is_dir($dir)) {
-            @mkdir($dir, 0777, true);
-        }
-        $tmp = $file . '.' . getmypid() . '.tmp';
-        if (@file_put_contents($tmp, json_encode($state), LOCK_EX) === false) {
-            trace('cloud auth state write failed: ' . $tmp, 'error');
-            return;
-        }
-        @chmod($tmp, 0640);
-        if (!@rename($tmp, $file)) {
-            @unlink($tmp);
-            trace('cloud auth state rename failed: ' . $file, 'error');
-        }
-    }
-
-    /**
-     * 云端恢复可达时清零（仅文件已存在时写，减少无谓 IO）
-     * 清 runtime 缓存不会重置该计数。
-     */
-    private function clearAuthState(): void
-    {
-        if (!is_file($this->authStateFile())) {
-            return;
-        }
-        $this->saveAuthState(['first_fail_at' => 0, 'last_fail_at' => 0, 'fail_count' => 0]);
+        return $this->denyState($decoded) === null ? 'unreachable' : 'deny';
     }
 
     /**
@@ -505,7 +433,7 @@ class Cloud
             ];
             // S1：签名参数与 auth_code 双通道并存，滚动发版期间互不影响
             $post = array_merge($post, CloudSignature::payload('app.report', (string) $app_name));
-            $result = curl_request($url, $post);
+            $result = self::request($url, $post);
             $result = json_decode($result, true);
             if (is_array($result) && ($result['code'] ?? 0) == 200) {
                 return true;

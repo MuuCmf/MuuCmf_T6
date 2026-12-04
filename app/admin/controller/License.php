@@ -2,6 +2,7 @@
 
 namespace app\admin\controller;
 
+use app\admin\lib\Cloud;
 use app\admin\lib\CloudSignature;
 use think\facade\Cache;
 
@@ -83,7 +84,7 @@ class License extends Admin
 
         $sig = CloudSignature::payload('authorization.allapp');
         try {
-            $raw = curl_request(
+            $raw = Cloud::request(
                 config('cloud.api') . 'authorization/allapp',
                 array_merge(['domain' => (string) $activation['domain']], $sig)
             );
@@ -108,17 +109,33 @@ class License extends Admin
             ]));
         }
 
+        // 时间偏差不是密钥失效：不落 rejected，保持 pending 等校时后重试
+        if ($this->isClockSkew($res)) {
+            return $this->success('', $this->checkPayload($activation, [
+                'valid'      => false,
+                'rejected'   => false,
+                'pending'    => true,
+                'msg'        => '服务器时间与云端偏差过大，请校准服务器时间后重试',
+                'checked_at' => time(),
+            ]));
+        }
+
         $valid   = (int) ($res['code'] ?? 0) === 200;
         $message = $valid
             ? '云端校验通过，签名通道可用'
             : (string) ($res['msg'] ?? '云端拒绝了当前签名');
+        $pending = false;
         // authorization/allapp 对「支持旧版」的域名会忽略无效签名并返回 200，
         // 单凭它会把云端已拒绝的密钥误判为可用，需再用强制验签接口复核
         if ($valid) {
             $probe = $this->probeSignature($res);
             if ($probe !== null) {
-                $valid = $probe['valid'];
-                if (!$valid) {
+                if (!empty($probe['pending'])) {
+                    $valid = false;
+                    $pending = true;
+                    $message = (string) $probe['msg'];
+                } elseif (!$probe['valid']) {
+                    $valid = false;
                     $message = '密钥校验失败：' . $probe['msg'];
                 }
             }
@@ -126,13 +143,18 @@ class License extends Admin
 
         $verdict = [
             'valid'      => $valid,
-            'rejected'   => !$valid,
-            'pending'    => false,
+            'rejected'   => !$valid && !$pending,
+            'pending'    => $pending,
             'msg'        => $message,
             'checked_at' => time(),
         ];
         // 只缓存有结论的结果；pending 不缓存，下次进入页面会重试
-        Cache::set($cacheKey, $verdict, 60);
+        if (!$pending) {
+            Cache::set($cacheKey, $verdict, 60);
+        }
+        if ($valid) {
+            (new Cloud())->fetchLicenseSnapshot();
+        }
 
         return $this->success('', $this->checkPayload($activation, $verdict));
     }
@@ -146,7 +168,7 @@ class License extends Admin
      * 因此适合做纯凭证探测。
      *
      * @param array $allApp 云端 allapp 响应（用于取已授权应用名）
-     * @return array{valid:bool,msg:string}|null null 表示本次无法得出结论，保留 allapp 结论
+     * @return array{valid:bool,pending?:bool,msg:string}|null null 表示本次无法得出结论，保留 allapp 结论
      */
     protected function probeSignature(array $allApp): ?array
     {
@@ -176,7 +198,7 @@ class License extends Admin
         }
 
         try {
-            $raw = curl_request(
+            $raw = Cloud::request(
                 config('cloud.api') . 'authorization/apps',
                 array_merge(['app_names' => $listParam], $sig)
             );
@@ -191,6 +213,13 @@ class License extends Admin
         if ((int) ($res['code'] ?? 0) === 200) {
             return ['valid' => true, 'msg' => ''];
         }
+        if ($this->isClockSkew($res)) {
+            return [
+                'valid'   => false,
+                'pending' => true,
+                'msg'     => '服务器时间与云端偏差过大，请校准服务器时间后重试',
+            ];
+        }
 
         $message = (string) ($res['msg'] ?? '云端拒绝了当前签名');
         // 限流、参数异常、清单校验失败、重放都不代表密钥被拒绝，保持不结论
@@ -201,6 +230,27 @@ class License extends Admin
         }
 
         return ['valid' => false, 'msg' => $message];
+    }
+
+    /**
+     * 是否为服务器时间偏差（不是密钥失效）
+     *
+     * @param array $res 云端响应
+     * @return bool
+     */
+    protected function isClockSkew(array $res): bool
+    {
+        if ((string) ($res['data'] ?? '') === 'clock_skew') {
+            return true;
+        }
+        $msg = (string) ($res['msg'] ?? '');
+        foreach (['时间戳', '时间偏差', '校准服务器时间'] as $keyword) {
+            if (strpos($msg, $keyword) !== false) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -255,7 +305,7 @@ class License extends Admin
         // 写前预校验：域名未授权或云端不可达时拒绝落盘
         try {
             $sig = CloudSignature::make($secret, $domain, 'authorization.allapp');
-            $raw = curl_request(config('cloud.api') . 'authorization/allapp', array_merge(['domain' => $domain], $sig));
+            $raw = Cloud::request(config('cloud.api') . 'authorization/allapp', array_merge(['domain' => $domain], $sig));
             $res = json_decode((string) $raw, true);
         } catch (\Throwable $e) {
             trace('cloud license import exception: ' . $e->getMessage(), 'error');
@@ -277,7 +327,7 @@ class License extends Admin
                 // frame 由 CloudSignature::make() 按 config('cloud.frame') 一并写入 $appSig，
                 // 这里不能再摆一个写死的 't6'（array_merge 会把签名里的 frame 当成唯一来源，
                 // 但字面量留在代码里会让阅读者误以为 t8 站点仍按 t6 验签）
-                $appRaw = curl_request(
+                $appRaw = Cloud::request(
                     config('cloud.api') . 'authorization/app',
                     array_merge(['app_name' => $appName], $appSig)
                 );
@@ -298,6 +348,7 @@ class License extends Admin
         if ($writeError !== '') {
             return $this->error($writeError);
         }
+        (new Cloud())->fetchLicenseSnapshot();
         $warning = $this->selfCheck();
 
         return $this->activationSuccess($warning);
@@ -329,7 +380,7 @@ class License extends Admin
         }
 
         try {
-            $raw = curl_request(config('cloud.api') . 'authorization/activate', [
+            $raw = Cloud::request(config('cloud.api') . 'authorization/activate', [
                 'code'   => $code,
                 'domain' => $domain,
             ]);
@@ -359,11 +410,13 @@ class License extends Admin
             $secret,
             $domain,
             (string) ($data['key_id'] ?? ('k' . date('Ym'))),
-            (int) ($data['issued_at'] ?? time())
+            (int) ($data['issued_at'] ?? time()),
+            (int) ($data['authid'] ?? 0)
         );
         if ($writeError !== '') {
             return $this->error($writeError);
         }
+        (new Cloud())->fetchLicenseSnapshot();
         $warning = $this->selfCheck();
 
         return $this->activationSuccess($warning);
@@ -390,7 +443,7 @@ class License extends Admin
         }
 
         try {
-            $raw = curl_request(config('cloud.api') . 'authorization/challenge', ['domain' => $domain]);
+            $raw = Cloud::request(config('cloud.api') . 'authorization/challenge', ['domain' => $domain]);
             $res = json_decode((string) $raw, true);
         } catch (\Throwable $e) {
             trace('cloud license challenge exception: ' . $e->getMessage(), 'error');
@@ -416,7 +469,7 @@ class License extends Admin
         }
 
         try {
-            $raw = curl_request(config('cloud.api') . 'authorization/claim', [
+            $raw = Cloud::request(config('cloud.api') . 'authorization/claim', [
                 'domain' => $domain,
                 'token'  => $token,
             ]);
@@ -450,9 +503,11 @@ class License extends Admin
      * @param string $domain  授权域名
      * @param string $keyId   云端密钥标识
      * @param int    $issuedAt 签发时间
+     * @param int    $authId  云端授权记录 ID，0 表示未知（手动导入密钥）
      * @return string 失败原因，空串表示成功
      */
-    protected function writeActivation(string $secret, string $domain, string $keyId, int $issuedAt): string
+    protected function writeActivation(string $secret, string $domain, string $keyId, int $issuedAt,
+                                      int $authId = 0): string
     {
         $file = CloudSignature::activationFile();
         $dir  = dirname($file);
@@ -465,6 +520,7 @@ class License extends Admin
             'domain'    => $domain,
             'key_id'    => $keyId,
             'issued_at' => $issuedAt,
+            'authid'    => $authId,
         ]);
         $tmp = $file . '.' . getmypid() . '.tmp';
         if (@file_put_contents($tmp, $payload, LOCK_EX) === false) {
@@ -493,7 +549,7 @@ class License extends Admin
             return '激活已保存，但自检未读取到激活密钥，请刷新页面确认激活状态';
         }
         try {
-            $raw = curl_request(
+            $raw = Cloud::request(
                 config('cloud.api') . 'authorization/allapp',
                 array_merge(['domain' => (string) $selfSig['domain']], $selfSig)
             );

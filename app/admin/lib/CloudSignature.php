@@ -119,7 +119,7 @@ class CloudSignature
     /**
      * 读取激活态
      *
-     * @return array{secret:string,domain:string,key_id:string,issued_at:int}|array
+     * @return array{secret:string,domain:string,key_id:string,issued_at:int,authid:int}|array
      */
     public static function activation(): array
     {
@@ -139,6 +139,7 @@ class CloudSignature
             'domain'    => strtolower(trim((string) ($data['domain'] ?? ''))),
             'key_id'    => (string) ($data['key_id'] ?? ''),
             'issued_at' => (int) ($data['issued_at'] ?? 0),
+            'authid'    => (int) ($data['authid'] ?? 0),
         ];
     }
 

@@ -197,10 +197,10 @@ class Module extends Admin
         }
 
         $status = (string) ($result['status'] ?? '');
-        if ($status === 'denied' || $status === 'unsupported') {
-            // 云端可达但批量口径失败（密钥失效、批量接口未部署）：逐应用复核，
-            // 避免授权到期提示静默丢失；网络不可达不回退，防止列表页被多次超时拖慢
-            $map = $this->fetchAuthorizationSingle($cloud, array_slice($names, 0, 50));
+        if ($status === 'unsupported') {
+            // 仅批量接口未部署时逐应用复核；凭证被拒（denied）时逐应用结果相同，
+            // 不再重复请求。复核有数量与时间预算，避免列表页被串行超时拖慢。
+            $map = $this->fetchAuthorizationSingle($cloud, $names, 15);
             if (!empty($map)) {
                 Cache::tag('module_cloud')->set($cacheKey, $map, 60);
             }
@@ -220,17 +220,29 @@ class Module extends Admin
     }
 
     /**
-     * 逐应用复核授权状态（批量接口失败时的兜底）
+     * 逐应用复核授权状态（仅批量接口未部署时的兜底）
+     *
+     * 复核只为回填列表提示，不能成为列表页的阻塞源：
+     * 限制数量、单次 3 秒、总预算 6 秒；同一凭证失效时直接停止。
+     *
      * @param CloudServer $cloud 云端服务
      * @param array $names 应用标识列表
+     * @param int $limit 最多复核多少个应用
      * @return array name => ['authorized' => bool, 'expired' => bool, 'auth_data' => string]
      */
-    private function fetchAuthorizationSingle(CloudServer $cloud, array $names): array
+    private function fetchAuthorizationSingle(CloudServer $cloud, array $names, int $limit = 15): array
     {
+        $names = array_slice($names, 0, max(1, $limit));
         $map = [];
+        $startedAt = microtime(true);
+        $budget = 6.0;
         foreach ($names as $name) {
+            if (microtime(true) - $startedAt > $budget) {
+                trace('module cloud single auth skipped: budget exceeded', 'error');
+                break;
+            }
             try {
-                $state = $cloud->needAuthorization($name);
+                $state = $cloud->needAuthorization($name, 3);
             } catch (\Throwable $e) {
                 trace('module cloud single auth exception: ' . $e->getMessage(), 'error');
                 continue;
@@ -248,6 +260,10 @@ class Module extends Admin
                 'expired' => $authData === 'end_auth',
                 'auth_data' => $authData,
             ];
+            // 凭证级失败（含服务器时间偏差）对所有应用一致，继续请求没有意义
+            if (in_array($authData, ['unactivated', 'sig_invalid', 'auth_code_invalid', 'clock_skew'], true)) {
+                break;
+            }
         }
 
         return $map;

@@ -124,7 +124,7 @@ class Module extends Base
         } catch (\Throwable $e) {
             // 签名不可用时回落 legacy，不阻断「重置应用」
         }
-        $result = curl_request($url, $params);
+        $result = \app\admin\lib\Cloud::request($url, $params);
 
         $result = json_decode($result, true);
         if (is_array($result) && $result['code'] == 200) {

@@ -11,6 +11,7 @@ use app\common\model\Module as ModuleModel;
 use app\common\service\CloudAppSource;
 use app\common\logic\Config as ConfigLogic;
 use app\admin\lib\Cloud;
+use app\admin\lib\LicenseSnapshot;
 
 /**
  * 控制器基础类
@@ -53,10 +54,11 @@ class Admin extends Base
         View::assign('this_controller', strtolower(request()->controller()));
         View::assign('this_action', strtolower(request()->action()));
         // 当前应用模块信息
-        $module = (new ModuleModel())->getModule($this->app_name);
-        View::assign('module', $module);
-        // 云端应用运行时授权校验（未授权/未激活禁止进入，到期仅由安装升级入口拦截）
-        $this->checkAppAuthorization($module);
+        $this->checkCurrentAppAuthorization();
+        // 授权通过后补齐本地签名快照；失败不影响当前请求
+        LicenseSnapshot::ensureFresh();
+        // 云端应用运行时授权校验（仅未获取域名授权/应用授权时禁止进入；
+        // 授权到期、云端不可达都不封锁后台，只在安装、升级、下载入口拦截）
         //当前管理菜单
         $admin_menu = $this->getMenus();
         View::assign('admin_menu', $admin_menu);
@@ -67,11 +69,25 @@ class Admin extends Base
     }
 
     /**
+     * 按当前 app_name 校验云端应用授权
+     *
+     * 子类修正 app_name 后可再次调用，避免请求参数篡改导致校验落到其它应用。
+     */
+    protected function checkCurrentAppAuthorization()
+    {
+        $module = (new ModuleModel())->getModule($this->app_name);
+        View::assign('module', $module);
+        $this->checkAppAuthorization($module);
+    }
+
+    /**
      * 云端应用运行时授权校验
      *
      * 口径：
-     * - 未授权 / 未激活或已失效 / 云端不可达超宽限：禁止进入应用
-     * - 授权到期：允许继续使用，仅由安装、升级入口拦截
+     * - 未获取应用授权（未购买/盗版）、未获取域名授权（未激活/密钥失效）：禁止进入应用
+     * - 服务器时间偏差：禁止进入并提示校时，不算密钥失效
+     * - 授权到期：允许继续使用，仅由安装、升级、下载入口拦截
+     * - 云端不可达（含超过宽限期）：不封锁后台，仅安装、升级、下载入口受限
      *
      * @param array|bool $module 当前应用模块信息
      * @throws \think\exception\HttpResponseException
@@ -85,7 +101,9 @@ class Admin extends Base
         }
 
         $state = (new Cloud())->appState($this->app_name);
-        if (!in_array($state['state'], ['unlicensed', 'invalid_activation', 'offline_expired'], true)) {
+        $blocking = ['unlicensed', 'invalid_activation'];
+        // 时间偏差同样无法完成验签，但不属于密钥失效，单独提示校时
+        if (!in_array($state['state'], $blocking, true) && $state['state'] !== 'clock_skew') {
             return;
         }
 

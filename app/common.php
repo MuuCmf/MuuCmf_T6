@@ -347,9 +347,12 @@ if (!function_exists('curl_request')) {
      * @param string $cookie 提交的$cookies
      * @param int $returnCookie 是否返回$cookies
      * @param bool $verifySsl 是否严格校验 SSL 证书（需有可用 CA 包）
+     * @param int $timeout 请求总超时（秒）
+     * @param int $connectTimeout 连接超时（秒），用于快速失败
      * @return bool|string
      */
-    function curl_request($url, $post = [], $cookie = '', $returnCookie = 0, $verifySsl = false)
+    function curl_request($url, $post = [], $cookie = '', $returnCookie = 0, $verifySsl = false,
+                          $timeout = 10, $connectTimeout = 3)
     {
         $curl = curl_init();
         curl_setopt($curl, CURLOPT_URL, $url);
@@ -368,7 +371,10 @@ if (!function_exists('curl_request')) {
             curl_setopt($curl, CURLOPT_COOKIE, $cookie);
         }
         curl_setopt($curl, CURLOPT_HEADER, $returnCookie);
-        curl_setopt($curl, CURLOPT_TIMEOUT, 10);
+        // 连接超时与总超时分离：不可达/黑洞地址在连接阶段快速失败，
+        // 避免后台请求被逐个云端调用拖住
+        curl_setopt($curl, CURLOPT_CONNECTTIMEOUT, max(1, (int) $connectTimeout));
+        curl_setopt($curl, CURLOPT_TIMEOUT, max(1, (int) $timeout));
         curl_setopt($curl, CURLOPT_RETURNTRANSFER, 1);
 
         // 按需开启严格证书校验：优先使用 php.ini 配置的 CA，其次使用项目内置 CA 包
@@ -384,10 +390,13 @@ if (!function_exists('curl_request')) {
             curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, true);
             curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, 2);
             curl_setopt($curl, CURLOPT_CAINFO, $sslCaFile);
+        } elseif ($verifySsl) {
+            // 调用方要求校验证书但没有可用 CA 包时仍保持校验，交由系统 CA 处理：
+            // 静默关闭校验会让调用方误以为安全，实际可被中间人替换响应或安装包。
+            \think\facade\Log::error('curl_request ssl verify requested but CA bundle not found: ' . $sslCaFile);
+            curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, 2);
         } else {
-            if ($verifySsl) {
-                \think\facade\Log::warning('curl_request ssl verify requested but CA bundle not found: ' . $sslCaFile);
-            }
             curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, false);
             curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, false);
         }

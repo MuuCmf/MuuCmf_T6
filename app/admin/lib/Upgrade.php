@@ -1241,7 +1241,7 @@ class Upgrade
         } catch (\Throwable $e) {
             trace('cloud version signature exception: ' . $e->getMessage(), 'error');
         }
-        $output = curl_request($api, $signed);
+        $output = Cloud::request($api, $signed);
         // 初始化返回数据
         $result = [
             'code' => 0,
@@ -1314,7 +1314,7 @@ class Upgrade
     private function requestCloudVersions(string $api, array $params): array
     {
         try {
-            $output = curl_request($api, $params);
+            $output = Cloud::request($api, $params);
         } catch (\Throwable $e) {
             trace('cloud batch version request exception: ' . $e->getMessage(), 'error');
             $output = '';
@@ -1362,7 +1362,7 @@ class Upgrade
         $params['domain'] = $domain;
         $params['ip'] = $ip;
         $params['frame'] = $this->frame();
-        $output = curl_request($api, $params);
+        $output = Cloud::request($api, $params);
         // 初始化返回数据
         $result = [
             'code' => 0,
@@ -2153,7 +2153,7 @@ class Upgrade
         } catch (\Throwable $e) {
             trace('cloud signature payload exception: ' . $e->getMessage(), 'error');
         }
-        $result = curl_request($url, $post);
+        $result = Cloud::request($url, $post);
 
         try {
             $result = json_decode($result, true);
