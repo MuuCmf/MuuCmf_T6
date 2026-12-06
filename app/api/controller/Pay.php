@@ -55,6 +55,12 @@ class Pay extends Api
                 if (intval($order_data['paid']) === 1) {
                     throw new Exception('订单已支付，请勿重复支付');
                 }
+                // 已退款订单（refund=4 时 paid 已置 0、status 仍可能为 1）禁止再次发起支付：
+                // 否则切换渠道会重写 order_no 产生新的 out_trade_no，可能被网关重复扣款，
+                // 而业务回调又会以“已退款”拒绝入账。
+                if (intval($order_data['refund'] ?? 0) === 4) {
+                    throw new Exception('订单已退款，无法再次支付');
+                }
                 if (intval($order_data['status']) !== 1) {
                     throw new Exception('订单已取消或已关闭，无法支付');
                 }

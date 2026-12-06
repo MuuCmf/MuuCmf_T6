@@ -98,7 +98,7 @@
                             </div>
 
                             <div class="order-actions">
-                                {if $v['status'] == 1}
+                                {if $v['status'] == 1 && $v['paid'] == 0 && $v['refund'] != 4}
                                 <button type="button" class="btn btn-success btn-sm"
                                     data-order-no="{$v.order_no}" data-role="pay">
                                     立即支付
