@@ -147,9 +147,9 @@ class Upgrade
 
     /**
      * @title 判断某个路径是否允许被该应用写入
-     * 框架（system）包按原有规则覆盖站点根目录，不做前缀限制；
-     * 应用包一律拒绝框架关键文件（.env、config/*.php、vendor、runtime、data/version.ini 等），
-     * 并限定在应用自己的三个前缀内。
+     * 框架（system）包按原有规则覆盖站点根目录，不做前缀限制，但仍拒绝忽略名单文件；
+     * 应用包只需限定在应用自己的三个前缀内——框架关键文件都在站点根，前缀校验已将其挡在外面，
+     * 无需再套框架忽略名单（套用会把应用合法携带的 `_src/` 等前端源码目录误判成越界）。
      * @param string $app
      * @param string $name 相对站点根的路径
      * @return bool
@@ -163,9 +163,6 @@ class Upgrade
         if ($app == 'system') {
             // 框架包不能覆盖忽略名单（.env / config/database.php / data/version.ini 等）
             return $this->checkIgnoreFile($name, 'system') === false;
-        }
-        if ($this->checkIgnoreFile($name, 'system') === true) {
-            return false;
         }
         foreach ($this->appPathPrefixes($app) as $prefix) {
             if (strpos($name, $prefix) === 0) {
