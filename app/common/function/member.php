@@ -196,6 +196,21 @@ if (!function_exists('check_account_type')) {
     }
 }
 
+if (!function_exists('check_mobile_format')) {
+    /**
+     * 校验是否为中国大陆手机号格式（与前端 ^1[3-9]\d{9}$ 保持一致）
+     * 用于手机号需要落库 / 接收短信的场景；check_account_type 等“类型识别”函数仍保持宽松，
+     * 以免影响用户名含纯数字的老账号登录。
+     *
+     * @param string $mobile
+     * @return bool
+     */
+    function check_mobile_format($mobile = '')
+    {
+        return (bool) preg_match('/^1[3-9]\d{9}$/', trim((string) $mobile));
+    }
+}
+
 if (!function_exists('check_username')) {
     /**
      * check_username  根据type或用户名来判断注册使用的是用户名、邮箱或者手机

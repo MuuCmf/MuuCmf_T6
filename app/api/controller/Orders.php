@@ -50,6 +50,12 @@ class Orders extends Api
                     return $this->error($e->getError());
                 }
 
+                // 强制绑定手机号：下单统一兜底校验，避免只靠前端详情页按钮拦截被绕过
+                if (!$this->isMobileBindPass($this->params['uid'])) {
+                    Db::rollback();
+                    return $this->error('下单前请先绑定手机号', 'bind_mobile');
+                }
+
                 // 交给应用内约定类处理数据
                 $order_info_type = $this->params['order_info_type'];
                 if ($order_info_type == 'vipcard') {
@@ -335,5 +341,21 @@ class Orders extends Api
                 }
             }
         }
+    }
+
+    /**
+     * 下单前是否需要先绑定手机号
+     * 后台开启 USER_MOBILE_BIND 且账号未绑定手机号时返回 false
+     * @param int $uid
+     * @return bool
+     */
+    private function isMobileBindPass(int $uid): bool
+    {
+        if ((int) config('system.USER_MOBILE_BIND') !== 1) {
+            return true;
+        }
+        $user = query_user($uid, ['mobile']);
+        $mobile = is_array($user) ? ($user['mobile'] ?? '') : '';
+        return trim((string) $mobile) !== '';
     }
 }

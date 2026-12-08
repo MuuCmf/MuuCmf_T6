@@ -68,6 +68,16 @@ class MiniProgram extends Wechat
     }
 
     /**
+     * @title 通过手机号 code 获取用户手机号（基础库 2.21.2+ 新协议）
+     * @param string $code getPhoneNumber 回调返回的 code
+     * @return mixed 返回结构含 phone_info.phoneNumber / purePhoneNumber
+     */
+    public function getPhoneNumber(string $code)
+    {
+        return $this->app->phone_number->getUserPhoneNumber($code);
+    }
+
+    /**
      * @title 生成小程序码
      * @param $scene
      * @param array $optional

@@ -103,10 +103,28 @@ class RateLimiter
     }
 
     /**
+     * 读取键的剩余有效期（秒），用于向前端回传"还需等待多久"
+     * 通用缓存接口取不到 TTL 时返回 0，由调用方回退到窗口长度
+     */
+    public static function ttl(string $key): int
+    {
+        try {
+            $store = self::store();
+            if ($store instanceof \think\cache\driver\Redis) {
+                $ttl = (int) $store->handler()->ttl($store->getCacheKey($key));
+                return $ttl > 0 ? $ttl : 0;
+            }
+
+            return 0;
+        } catch (\Throwable $e) {
+            return 0;
+        }
+    }
+
+    /**
      * 清除计数
      */
-    public static function forget(string $key): void
-    {
+    public static function forget(string $key): void    {
         try {
             self::store()->delete($key);
         } catch (\Throwable $e) {

@@ -8,6 +8,7 @@ use think\Facade;
  * Class OfficialAccount
  * @method user(string $code) static
  * @method decryptData(string $code ,string $iv ,string $encryptedData) static
+ * @method getPhoneNumber(string $code) static
  * @method unlimitQrcode(string $scene ,array $optional) static
  * @method sendTemplateMsg(array $data) static
  * @method getLiveRooms() static

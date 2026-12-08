@@ -211,7 +211,8 @@ class Verify extends Common
         }
         // 判断格式类型
         $check_email = preg_match("/[a-z0-9_\-\.]+@([a-z0-9_\-]+?\.)+[a-z]{2,3}/i", $account);
-        $check_mobile = preg_match("/^\d{6,15}$/", $account);
+        // 手机号按真实手机号格式校验，与前端 ^1[3-9]\d{9}$ 保持一致
+        $check_mobile = check_mobile_format($account);
         if ($type == 'email' && !$check_email) {
             return $this->error('邮箱格式错误');
         }
@@ -228,9 +229,14 @@ class Verify extends Common
         }
 
         // 1. 冷却（服务端计数，丢弃 cookie / 换 IP 都无法绕过）
-        //    冷却期内直接返回成功且不真正下发，避免重复计费
-        if (RateLimiter::current(RateLimiter::key('verify', 'cooldown', $subject)) > 0) {
-            return $this->success('验证码已发送，请勿重复获取');
+        //    冷却期内不下发验证码，但要回传剩余秒数，避免前端误以为已发送而空等
+        $cooldownKey = RateLimiter::key('verify', 'cooldown', $subject);
+        if (RateLimiter::current($cooldownKey) > 0) {
+            $retryAfter = RateLimiter::ttl($cooldownKey);
+            if ($retryAfter <= 0) {
+                $retryAfter = $resend;
+            }
+            return $this->success('验证码已发送，请勿重复获取', ['resend_after' => $retryAfter]);
         }
 
         // 2. 人机校验：必须携带滑块验证通过后签发的凭证

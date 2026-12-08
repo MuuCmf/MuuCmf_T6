@@ -401,6 +401,11 @@ class Member extends Api
                 return $this->error('账号类型错误');
             }
 
+            // 手机号格式校验（与前端 ^1[3-9]\d{9}$ 保持一致）
+            if ($type == 'mobile' && !check_mobile_format($account)) {
+                return $this->error('手机号格式错误');
+            }
+
             // 验证手机号码唯一性
             $has_map = [
                 ['shopid', '=', $this->shopid],

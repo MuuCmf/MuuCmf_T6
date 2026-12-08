@@ -10,6 +10,7 @@ use app\common\facade\wechat\MiniProgram as MiniProgramServer;
 use app\common\model\Tominiprogram as TominiprogramModel;
 use app\common\logic\Tominiprogram as TominiprogramLogic;
 use \app\common\model\WechatMpConfig as WechatMpConfigModel;
+use think\facade\Log;
 
 /**
  * 微信小程序
@@ -205,26 +206,97 @@ class WechatMiniProgram extends Api
 
     /**
      * 绑定手机号
+     * 兼容两种协议：基础库 2.21.2+ 返回 phone_code（推荐），旧版本返回 iv + encrypted
      */
     public function bindMobile()
     {
         $uid = request()->uid;
         $code = input('code');
+        $phoneCode = input('phone_code');
         $iv = input('iv');
         $encrypted = input('encrypted');
-        $code_decode = MiniProgramServer::user($code);
-        $session_key = $code_decode['session_key'];
-        $data = MiniProgramServer::decryptData($session_key, $iv, $encrypted);
+
+        try {
+            $mobile = '';
+            // 新协议：用 getPhoneNumber 回调的 code 换取手机号
+            if (!empty($phoneCode)) {
+                $mobile = $this->getMobileByPhoneCode($phoneCode);
+            }
+            // 旧协议兜底：用 session_key 解密 encryptedData
+            if ($mobile === '' && !empty($code) && !empty($iv) && !empty($encrypted)) {
+                $mobile = $this->getMobileByEncrypted($code, $iv, $encrypted);
+            }
+        } catch (\Throwable $e) {
+            Log::write('wechat bindMobile failed: ' . $e->getMessage());
+            return $this->error('获取手机号失败，请重试');
+        }
+
+        $mobile = trim((string)$mobile);
+        if ($mobile === '') {
+            return $this->error('获取手机号失败，请重试');
+        }
+
+        // 手机号格式校验（与 member/bind、前端 ^1[3-9]\d{9}$ 保持一致）
+        if (!check_mobile_format($mobile)) {
+            return $this->error('手机号格式错误');
+        }
+
+        // 唯一性校验：口径与 member/bind 一致（同店铺内不可被其他账号占用）
+        $hasMobile = $this->MemberModel->where([
+            ['shopid', '=', $this->shopid],
+            ['mobile', '=', $mobile],
+            ['uid', '<>', $uid],
+        ])->count();
+        if ($hasMobile) {
+            return $this->error('手机号已绑定其他账号');
+        }
+
         //保存手机号
         $res = $this->MemberModel->edit([
             'uid' => $uid,
-            'mobile' => $data['phoneNumber']
+            'mobile' => $mobile
         ]);
 
         if ($res) {
             return $this->success('绑定手机号成功');
         }
         return $this->error('绑定手机号失败');
+    }
+
+    /**
+     * 用手机号 code 换取手机号（基础库 2.21.2+）
+     * @param string $phoneCode
+     * @return string
+     */
+    private function getMobileByPhoneCode(string $phoneCode): string
+    {
+        $result = MiniProgramServer::getPhoneNumber($phoneCode);
+        if (!is_array($result)) {
+            return '';
+        }
+        $info = $result['phone_info'] ?? [];
+        return (string)($info['purePhoneNumber'] ?? $info['phoneNumber'] ?? '');
+    }
+
+    /**
+     * 用 session_key 解密 encryptedData 取手机号（旧协议）
+     * @param string $code 登录 code
+     * @param string $iv
+     * @param string $encrypted
+     * @return string
+     */
+    private function getMobileByEncrypted(string $code, string $iv, string $encrypted): string
+    {
+        $session = MiniProgramServer::user($code);
+        $sessionKey = is_array($session) ? ($session['session_key'] ?? '') : '';
+        if ($sessionKey === '') {
+            return '';
+        }
+        $data = MiniProgramServer::decryptData($sessionKey, $iv, $encrypted);
+        if (!is_array($data)) {
+            return '';
+        }
+        return (string)($data['purePhoneNumber'] ?? $data['phoneNumber'] ?? '');
     }
 
     /**
