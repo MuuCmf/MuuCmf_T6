@@ -968,8 +968,13 @@ class Upgrade
             if (empty($state['files']) || !is_array($state['files'])) {
                 $state['files'] = [];
             }
-            foreach ($state['files'] as $item) {
+            foreach ($state['files'] as $index => $item) {
                 if (($item['name'] ?? '') === $name) {
+                    // 同名文件以本次下载的清单 md5 为准：同版本重新发布时若沿用旧 md5，
+                    // 替换阶段会与重新下载的暂存内容永久不一致，重试也无法恢复
+                    if ((string) ($item['md5'] ?? '') !== $md5) {
+                        $state['files'][$index]['md5'] = $md5;
+                    }
                     return $state;
                 }
             }
@@ -1042,8 +1047,13 @@ class Upgrade
         if (!is_file($staged)) {
             throw new Exception('暂存文件不存在，请重新下载：' . $name);
         }
-        if ($expected !== '' && md5_file($staged) !== $expected) {
-            throw new Exception('暂存文件校验失败：' . $name);
+        if ($expected !== '') {
+            $staged_md5 = md5_file($staged);
+            if ($staged_md5 !== $expected) {
+                // 带上期望值与实际值：读取失败(md5_file 返回 false)与内容被改动需要区分处理
+                throw new Exception('暂存文件校验失败：' . $name
+                    . '（期望 ' . $expected . '，实际 ' . ($staged_md5 === false ? '读取失败' : $staged_md5) . '）');
+            }
         }
 
         // 备份原始文件；同版本重试时已存在则跳过，保证回滚依据不被覆盖
