@@ -240,10 +240,12 @@ class License extends Admin
      */
     protected function isClockSkew(array $res): bool
     {
-        if ((string) ($res['data'] ?? '') === 'clock_skew') {
+        $data = $res['data'] ?? '';
+        if (is_string($data) && $data === 'clock_skew') {
             return true;
         }
-        $msg = (string) ($res['msg'] ?? '');
+        $msg = $res['msg'] ?? '';
+        $msg = is_string($msg) ? $msg : '';
         foreach (['时间戳', '时间偏差', '校准服务器时间'] as $keyword) {
             if (strpos($msg, $keyword) !== false) {
                 return true;
