@@ -372,7 +372,7 @@ class Auth extends Admin
         ->alias('menu')
         ->join('auth_rule', 'menu.url = auth_rule.name')
         ->where($map)
-        ->field('menu.id,menu.pid,menu.title,menu.url,menu.module,auth_rule.id as rule_id,auth_rule.title as rule_title')
+        ->field('menu.id,menu.pid,menu.title,menu.url,menu.module,menu.`group` as menu_group,auth_rule.id as rule_id,auth_rule.title as rule_title')
         ->order('module asc, sort asc')
         ->select()
         ->toArray();

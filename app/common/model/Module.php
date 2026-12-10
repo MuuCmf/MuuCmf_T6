@@ -65,6 +65,9 @@ class Module extends Base
      * 列表页与 getAll() 共用同一份判断：目录不存在时 entry 置空、dir_missing=1，
      * 前端据此隐藏「进入应用」并提示重装，避免点击后 404。
      *
+     * 仅对已安装应用（is_setup=1）判断：未安装的云端应用安装前本就没有本地目录，
+     * 若一并标记会在「全部 / 未安装」标签页误报「应用文件缺失」。
+     *
      * 入参兼容两种形态：getAll() 传数组，后台列表页分页项是模型对象。
      * 统一通过 ArrayAccess 原地写入，模型对象上的修改才能反映到最终输出。
      *
@@ -79,6 +82,9 @@ class Module extends Base
         $item['dir_missing'] = 0;
         $name = (string) ($item['name'] ?? '');
         if ($name === '' || $name === '.' || $name === '..') {
+            return $item;
+        }
+        if ((int) ($item['is_setup'] ?? 0) !== 1) {
             return $item;
         }
         // APP_PATH 自带尾斜杠，不能再拼 '/'，否则双斜杠虽能匹配但会污染日志与判断
