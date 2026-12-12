@@ -1263,4 +1263,34 @@ FROM (
 ) AS m
 WHERE NOT EXISTS (SELECT 1 FROM `muucmf_menu` x WHERE x.id = m.id);
 
+-- 收货地址省名归一：PC 旧版地区数据存的是简称或带全角空格的省名，
+-- 与后台地区树、运费模板的省名口径不一致。改为单条 CASE 语句一次收敛，
+-- WHERE 只命中旧省名或首尾带空格的记录，重复执行不再产生变更（幂等）。
+UPDATE `muucmf_address`
+SET `pos_province` = CASE TRIM(`pos_province`)
+        WHEN '内蒙古' THEN '内蒙古自治区'
+        WHEN '黑龙江' THEN '黑龙江省'
+        WHEN '广西' THEN '广西壮族自治区'
+        WHEN '广西省' THEN '广西壮族自治区'
+        WHEN '西藏' THEN '西藏自治区'
+        WHEN '西　藏' THEN '西藏自治区'
+        WHEN '宁夏' THEN '宁夏回族自治区'
+        WHEN '宁　夏' THEN '宁夏回族自治区'
+        WHEN '新疆' THEN '新疆维吾尔自治区'
+        WHEN '新　疆' THEN '新疆维吾尔自治区'
+        WHEN '台湾省' THEN '台湾'
+        WHEN '香港特别行政区' THEN '香港'
+        WHEN '香　港' THEN '香港'
+        WHEN '澳门特别行政区' THEN '澳门'
+        WHEN '澳　门' THEN '澳门'
+        ELSE TRIM(`pos_province`)
+    END
+WHERE TRIM(`pos_province`) IN (
+        '内蒙古', '黑龙江', '广西', '广西省',
+        '西藏', '西　藏', '宁夏', '宁　夏',
+        '新疆', '新　疆', '台湾省',
+        '香港特别行政区', '香　港', '澳门特别行政区', '澳　门'
+    )
+    OR `pos_province` <> TRIM(`pos_province`);
+
 
