@@ -46,8 +46,8 @@ class Config extends Admin
             $group = input('group', 1, 'intval');
             // 配置分组
             $type = config('system.CONFIG_GROUP_LIST');
-            // 配置项列表：sort 越大越靠前，同值按 id 倒序保证顺序稳定
-            $list = $this->ConfigModel->where(['status' => 1, 'group' => $group])->field('id,name,title,extra,value,group,remark,type')->order('sort desc,id desc')->select()->toArray();
+            // 配置项列表：sort 越小越靠前
+            $list = $this->ConfigModel->where(['status' => 1, 'group' => $group])->field('id,name,title,extra,value,group,remark,type')->order('sort asc')->select()->toArray();
             foreach ($list as $key => $value) {
                 // pic类型生成缩微图组
                 if ($value['type'] == 'pic' && !empty($value['value'])) {
@@ -100,7 +100,7 @@ class Config extends Admin
         
         if ($load == 'page') {
             // 分页查询
-            $list = $this->ConfigModel->getListByPage($map, 'sort desc,id desc', '*', $rows);
+            $list = $this->ConfigModel->getListByPage($map, 'sort asc,id desc', '*', $rows);
             $list = $list->toArray();
             foreach ($list['data'] as $key => $item) {
                 $list['data'][$key]['type_name'] = get_config_type($item['type']);
@@ -112,7 +112,7 @@ class Config extends Admin
             }
         } else {
             // 全量查询
-            $list = $this->ConfigModel->where($map)->field('id,name,title,extra,value,group,remark,type')->order('sort desc,id desc')->select()->toArray();
+            $list = $this->ConfigModel->where($map)->field('id,name,title,extra,value,group,remark,type')->order('sort asc')->select()->toArray();
             foreach ($list as $key => $item) {
                 $list[$key]['type_name'] = get_config_type($item['type']);
                 $list[$key]['group_name'] = get_config_group($item['group']);
