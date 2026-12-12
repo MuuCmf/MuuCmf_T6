@@ -2,6 +2,8 @@
 
 namespace app\api\controller;
 
+use app\common\service\OrderParser;
+
 use app\common\controller\Api;
 use app\common\model\Author as AuthorModel;
 use app\common\logic\Author as AuthorLogic;
@@ -52,7 +54,8 @@ class Author extends Api
         // 白名单验证
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
-        $order = 'sort DESC,' . $order_field . ' ' . $order_type;
+        // 作者置顶 sort 恒前置，其余字段按 author 表结构校验
+        $order = OrderParser::sql('author', $order_field, $order_type, [], 'id', '`sort` DESC', '', true);
 
         // 查询条件
         $map = $this->AuthorLogic->getMap($this->shopid, $keyword, 1);
@@ -150,7 +153,7 @@ class Author extends Api
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
         // 排序
-        $order =  $order_field . ' ' . $order_type;
+        $order = OrderParser::sql('follow', $order_field, $order_type);
 
         // 查询条件
         $map = [

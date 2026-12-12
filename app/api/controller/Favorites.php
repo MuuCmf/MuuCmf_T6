@@ -2,6 +2,8 @@
 
 namespace app\api\controller;
 
+use app\common\service\OrderParser;
+
 use app\common\controller\Api;
 use app\common\model\Favorites as FavoritesModel;
 use app\common\logic\Favorites as FavoritesLogic;
@@ -49,7 +51,7 @@ class Favorites extends Api
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
         // 排序
-        $order =  $order_field . ' ' . $order_type;
+        $order = OrderParser::sql('favorites', $order_field, $order_type);
         $fields = '*';
         $lists = $this->FavoritesModel->getListByPage($map, $order, $fields, $rows);
         $lists = $lists->toArray();

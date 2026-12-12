@@ -6,6 +6,7 @@ use think\Exception;
 use think\facade\View;
 use app\common\logic\Orders as OrdersLogic;
 use app\common\model\Orders as OrdersModel;
+use app\common\service\OrderParser;
 
 /**
  * 订单页
@@ -53,14 +54,8 @@ class Orders extends Base
 
         $order_field = input('order_field', 'id', 'text');
         $order_type = input('order_type', 'desc', 'text');
-        // 定义允许排序的字段白名单
-        $allowed_fields = ['id', 'create_time', 'update_time'];
-        $allowed_types = ['asc', 'desc'];
-        // 白名单验证
-        $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
-        $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
-        // 拼接排序字段
-        $order =  $order_field . ' ' . $order_type;
+        // 排序：字段白名单取自表结构，非法字段回退 id
+        $order = OrderParser::buildByTable('orders', $order_field, $order_type);
         $fields = '*';
         $lists = $this->OrdersModel->getListByPage($map, $order, $fields, $rows);
         $pager = $lists->render();

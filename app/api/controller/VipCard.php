@@ -2,6 +2,8 @@
 
 namespace app\api\controller;
 
+use app\common\service\OrderParser;
+
 use app\common\controller\Api;
 use app\common\model\Vip as VipModel;
 use app\common\logic\Vip as VipLogic;
@@ -40,7 +42,8 @@ class VipCard extends Api
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
         // 拼接排序字段
-        $order = 'sort DESC,' . $order_field . ' ' . $order_type;
+        // 会员卡排序 sort 恒前置，其余字段按 vip_card 表结构校验
+        $order = OrderParser::sql('vip_card', $order_field, $order_type, [], 'id', '`sort` DESC', '', true);
         $fields = '*';
         // 初始化查询条件
         $map = [];

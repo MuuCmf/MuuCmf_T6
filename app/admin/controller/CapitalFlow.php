@@ -2,6 +2,8 @@
 
 namespace app\admin\controller;
 
+use app\common\service\OrderParser;
+
 use app\common\model\CapitalFlow as CapitalFlowModel;
 
 /**
@@ -64,7 +66,7 @@ class CapitalFlow extends Admin
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'id';
         $order_type = input('order_type', 'desc', 'text');
         $order_type = in_array($order_type, ['asc', 'desc']) ? $order_type : 'desc';
-        $order = $order_field . ' ' . $order_type;
+        $order = OrderParser::sql('capital_flow', $order_field, $order_type);
 
         $lists = $this->CapitalFlowModel->getListByPage($map, $order, '*', $rows);
         $lists = $lists->toArray();

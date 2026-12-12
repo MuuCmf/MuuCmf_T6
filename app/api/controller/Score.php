@@ -2,6 +2,8 @@
 
 namespace app\api\controller;
 
+use app\common\service\OrderParser;
+
 use app\common\controller\Api;
 use app\common\model\ScoreLog;
 use app\common\model\ScoreType;
@@ -39,7 +41,7 @@ class Score extends Api
         // 白名单验证
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
-        $order =  $order_field . ' ' . $order_type;
+        $order = OrderParser::sql('score_log', $order_field, $order_type, [], 'create_time');
         $fields = '*';
         $lists = (new ScoreLog())->getListByPage($map, $order, $fields, $rows);
         $lists = $lists->toArray();

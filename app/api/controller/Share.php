@@ -2,6 +2,8 @@
 
 namespace app\api\controller;
 
+use app\common\service\OrderParser;
+
 use app\common\controller\Api;
 use app\common\model\Share as ShareModel;
 use app\common\logic\Share as ShareLogic;
@@ -50,7 +52,7 @@ class Share extends Api
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
         // 拼接排序字段
-        $order =  $order_field . ' ' . $order_type;
+        $order = OrderParser::sql('share', $order_field, $order_type);
         $fields = '*';
         $lists = $this->ShareModel->getListByPage($map, $order, $fields, $rows);
         $lists = $lists->toArray();

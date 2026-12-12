@@ -10,6 +10,7 @@ use app\common\model\Vip as VipModel;
 use app\common\logic\Vip as VipLogic;
 use app\common\model\VipCard as VipCardModel;
 use app\common\logic\VipCard as VipCardLogic;
+use app\common\service\OrderParser;
 
 class Vip extends Base
 {
@@ -44,14 +45,8 @@ class Vip extends Base
         $rows = min($rows, 100);
         $order_field = input('order_field', 'id', 'text');
         $order_type = input('order_type', 'desc', 'text');
-        // 定义允许排序的字段白名单
-        $allowed_fields = ['id', 'create_time', 'update_time'];
-        $allowed_types = ['asc', 'desc'];
-        // 白名单验证
-        $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
-        $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
-        // 拼接排序字段
-        $order =  $order_field . ' ' . $order_type;
+        // 排序：字段白名单取自表结构；sort 为运营置顶，仅在默认排序时前置
+        $order = OrderParser::buildByTable('vip_card', $order_field, $order_type, [], 'id', '`sort` DESC');
         $fields = '*';
 
         // 初始化查询条件

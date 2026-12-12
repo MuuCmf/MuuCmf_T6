@@ -42,36 +42,52 @@
 
 <script>
     $(function () {
+        // 获取验证码：先完成滑块人机校验，再携带凭证发码
         $("[data-role='getVerify']").click(function () {
             var $this = $(this);
-            toast.showLoading();
-            var account = $this.parents('.center_info').find('#account').val();
-            var type = $this.parents('.center_info').find('[name="type"]').val();
+            var $form = $this.parents('.center_info');
+            var account = $.trim($form.find('#account').val() || '');
+            var type = $form.find('[name="type"]').val();
             var time = "{:config('extend.SMS_RESEND')}";
-            $.post("{:url('api/Verify/send')}", {
-                account: account,
-                type: type,
-                action: 'config'
-            }, function (res) {
-                toast.hideLoading();
-                if (res.code == 200) {
-                    toast.hideLoading();
-                    var interval = setInterval(function () {
-                        if (time > 0) {
-                            $this.attr('disabled', true)
-                            $this.text('重新获取(' + time-- + 'S)')
-                        } else {
-                            $this.text("获取验证码")
-                            $this.attr('disabled', false)
-                            clearInterval(interval);
+
+            if (!account) {
+                toast.error(type == 'mobile' ? '请输入手机号' : '请输入邮箱');
+                return;
+            }
+
+            SliderCaptcha.open({
+                scene: 'bind',
+                challengeUrl: "{:url('api/verify/challenge')}",
+                verifyUrl: "{:url('api/verify/challenge_verify')}",
+                onSuccess: function (ticket) {
+                    toast.showLoading();
+                    $.post("{:url('api/Verify/send')}", {
+                        account: account,
+                        type: type,
+                        scene: 'bind',
+                        action: 'config',
+                        captcha_ticket: ticket
+                    }, function (res) {
+                        toast.hideLoading();
+                        if (res.code == 200) {
+                            $this.attr('disabled', true);
+                            var interval = setInterval(function () {
+                                if (time > 0) {
+                                    $this.text('重新获取(' + time-- + 'S)');
+                                } else {
+                                    $this.text("获取验证码");
+                                    $this.attr('disabled', false);
+                                    clearInterval(interval);
+                                }
+                            }, 1000);
+                            toast.success(res.msg);
                         }
-                    }, 1000);
-                    toast.success(res.msg);
+                        else {
+                            toast.error(res.msg);
+                        }
+                    })
                 }
-                else {
-                    toast.error(res.msg);
-                }
-            })
+            });
         })
     })
 </script>

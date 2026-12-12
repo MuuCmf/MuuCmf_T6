@@ -2,6 +2,8 @@
 
 namespace app\admin\controller;
 
+use app\common\service\OrderParser;
+
 use think\exception\ValidateException;
 use app\common\validate\Author as AuthorValidate;
 use app\common\model\Author as AuthorModel;
@@ -66,7 +68,8 @@ class Role extends Admin
         // 白名单验证
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
-        $order = 'sort DESC,' . $order_field . ' ' . $order_type;
+        // 作者置顶 sort 恒前置，其余字段按 author 表结构校验
+        $order = OrderParser::sql('author', $order_field, $order_type, [], 'id', '`sort` DESC', '', true);
 
         // 获取分页列表
         $lists = $this->AuthorModel->getListByPage($map, $order, '*', $rows);
@@ -216,7 +219,7 @@ class Role extends Admin
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
         // 拼接排序字段
-        $order =  $order_field . ' ' . $order_type;
+        $order = OrderParser::sql('author_group', $order_field, $order_type);
         //读取数据
         $map[] = ['status', '>', -1];
         $list = $this->AuthorGroupModel->getListByPage($map, $order, '*', $rows);

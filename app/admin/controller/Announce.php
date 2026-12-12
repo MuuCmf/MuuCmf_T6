@@ -2,6 +2,8 @@
 
 namespace app\admin\controller;
 
+use app\common\service\OrderParser;
+
 use app\common\model\Module as ModuleModel;
 use app\common\model\Announce as AnnounceModel;
 use app\common\logic\Announce as AnnounceLogic;
@@ -59,7 +61,8 @@ class Announce extends Admin
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
         // 排序字段
-        $order = 'sort desc,' . $order_field . ' ' . $order_type;
+        // 公告排序 sort 恒前置，其余字段按 announce 表结构校验
+        $order = OrderParser::sql('announce', $order_field, $order_type, [], 'id', '`sort` DESC', '', true);
 
         $fields = '*';
         $rows = input('rows', 20, 'intval');

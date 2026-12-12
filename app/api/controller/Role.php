@@ -2,6 +2,7 @@
 
 namespace app\api\controller;
 
+use app\common\service\OrderParser;
 use app\common\controller\Api;
 use app\common\model\Author as AuthorModel;
 use app\common\logic\Author as AuthorLogic;
@@ -53,12 +54,8 @@ class Role extends Api
         // 白名单验证
         $order_field = in_array(strtolower($order_field), $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array(strtolower($order_type), $allowed_types) ? $order_type : 'desc';
-        // 排序字段id时，按sort排序
-        if ($order_field == 'id') {
-            $order = 'sort DESC,' . $order_field . ' ' . $order_type;
-        } else {
-            $order = $order_field . ' ' . $order_type;
-        }
+        // 置顶字段 sort 恒前置，其余字段按 author 表结构校验
+        $order = OrderParser::sql('author', $order_field, $order_type, [], 'id', '`sort` DESC', '', true);
 
         // 约束rows范围
         $rows = min($rows, 100);
@@ -167,7 +164,7 @@ class Role extends Api
         // 白名单验证
         $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
         $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
-        $order = $order_field . ' ' . $order_type;
+        $order = OrderParser::sql('follow', $order_field, $order_type);
 
         // 查询条件
         $map = [
@@ -194,15 +191,10 @@ class Role extends Api
         $map = [
             ['status', '=', 1]
         ];
-        $order = 'sort DESC, id ASC';
         $order_field = input('order_field', 'id', 'text');
         $order_type = input('order_type', 'desc', 'text');
-        // 排序字段/方向白名单，防止 order by SQL 注入
-        $allowed_fields = ['id', 'create_time', 'update_time'];
-        $allowed_types = ['asc', 'desc'];
-        $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'id';
-        $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
-        $order = $order_field . ' ' . $order_type;
+        // 排序字段/方向统一走表结构白名单
+        $order = OrderParser::buildByTable('author_group', $order_field, $order_type);
 
         // 获取列表
         $lists = $this->AuthorGroupModel->getList($map, 999, $order, '*');
