@@ -1,4 +1,4 @@
-<script src="__STATIC__/common/lib/area/city.js"></script>
+<script src="__STATIC__/common/lib/area/region.js"></script>
 <div class="address-edit-form">
     <form class="form-horizontal" data-type="address-edit" action="{:url('api/address/edit')}">
         <input type="hidden" name="id" value="{$data.id|default=0}">
@@ -21,15 +21,15 @@
                 <div class="choose-area">
                     <!-- 省份选择 -->
                     <select id="province" class="form-control" name="pos_province" data-value="{$data['pos_province']|default=''}">
-                        <option>请选择省份</option>
+                        <option value="">请选择省份</option>
                     </select>
                     <!-- 城市选择 -->
                     <select id="city" class="form-control" name="pos_city" data-value="{$data['pos_city']|default=''}">
-                        <option>请选择城市</option>
+                        <option value="">请选择城市</option>
                     </select>
                     <!-- 区县选择 -->
                     <select id="district" class="form-control" name="pos_district" data-value="{$data['pos_district']|default=''}">
-                        <option>请选择县区</option>
+                        <option value="">请选择县区</option>
                     </select>
                 </div>
             </div>
@@ -48,9 +48,15 @@
     </form>
 </div>
 <script>
+    // 地址表单提交
     (function ($) {
         $('form[data-type="address-edit"]').submit(function (e) {
             e.preventDefault();
+            // 占位选项 value 为空：未真实选择地区时直接拦截，避免把"请选择省份"当值入库
+            if (!$.trim($('#province').val()) || !$.trim($('#city').val()) || !$.trim($('#district').val())) {
+                toast.error('请选择所在地区');
+                return false;
+            }
             toast.showLoading();
             var self = $(this);
             $.post(self.attr("action"), self.serialize(), function (res) {
@@ -70,76 +76,224 @@
 
     })(jQuery);
 
-    //三级联动
-    $(function(){
-        var provObj;
-        var cityObj;
+    // 省市区三级联动（数据源：public/static/common/lib/area/region.js，由后台地区树生成）
+    $(function () {
+        // 分组城市名：后台地区树里直辖市/省直辖县级行政区划的城市节点名，展示时已换成省名
+        var GROUP_CITY_LABELS = ['市辖区', '县', '省直辖县级行政区划', '自治区直辖县级行政区划'];
 
-        var provinceValue = $('#province').data('value');
-        var cityValue = $('#city').data('value');
-        var districtValue = $('#district').data('value');
+        // 历史数据省名归一：旧版地区数据存的是简称或带全角空格的省名
+        var PROVINCE_ALIAS = {
+            '内蒙古': '内蒙古自治区',
+            '黑龙江': '黑龙江省',
+            '广西': '广西壮族自治区',
+            '广西省': '广西壮族自治区',
+            '西藏': '西藏自治区',
+            '西　藏': '西藏自治区',
+            '宁夏': '宁夏回族自治区',
+            '宁　夏': '宁夏回族自治区',
+            '新疆': '新疆维吾尔自治区',
+            '新　疆': '新疆维吾尔自治区',
+            '台湾省': '台湾',
+            '香港特别行政区': '香港',
+            '香　港': '香港',
+            '澳门特别行政区': '澳门',
+            '澳　门': '澳门'
+        };
 
-        //首次默认加载省份
-        $.each(city, function(key, value){
-            if(provinceValue == value.text){
-                provObj = value;
-                var option = '<option value="'+value.text+'" selected>'+value.text+'</option>';
-                $.each(value.children, function(key2, value2){
-                    if(cityValue == value2.text){
-                        cityObj = value2;
-                        var city_option = '<option value="'+value2.text+'" selected>'+value2.text+'</option>';
+        var provinceSelect = $('#province');
+        var citySelect = $('#city');
+        var districtSelect = $('#district');
 
-                        $.each(value2.children, function(key3, value3){
-                            if(districtValue == value3.text){
-                                var district_option = '<option value="'+value3.text+'" selected>'+value3.text+'</option>';
-                            }else{
-                                var district_option = '<option value="'+value3.text+'">'+value3.text+'</option>';
-                            }
-                            $('#district').append(district_option);
-                        });
+        /**
+         * 省名归一，兼容旧数据简称与全角空格
+         * @param {String} name 省名
+         * @returns {String} 地区树里的标准省名
+         */
+        function normalizeProvince(name) {
+            var value = $.trim(name || '');
+            return PROVINCE_ALIAS[value] || value;
+        }
 
-                    }else{
-                        var city_option = '<option value="'+value2.text+'">'+value2.text+'</option>';
-                    }
+        /**
+         * 判断是否为地区树里的分组城市名
+         * @param {String} name 城市名
+         * @returns {Boolean}
+         */
+        function isGroupCity(name) {
+            return $.inArray($.trim(name || ''), GROUP_CITY_LABELS) !== -1;
+        }
 
-                    $('#city').append(city_option);
-                });
-            }else{
-                var option = '<option value="'+value.text+'">'+value.text+'</option>';
+        /**
+         * 重置下拉并写入占位项
+         * @param {Object} select jQuery 下拉对象
+         * @param {String} placeholder 占位文案
+         */
+        function resetSelect(select, placeholder) {
+            select.empty().append($('<option>').val('').text(placeholder));
+        }
+
+        /**
+         * 追加选项（展示名同时作为提交值，与存量地址存储口径一致）
+         * @param {Object} select jQuery 下拉对象
+         * @param {String} text 地区名称
+         * @param {Boolean} selected 是否选中
+         */
+        function appendOption(select, text, selected) {
+            select.append($('<option>').val(text).text(text).prop('selected', !!selected));
+        }
+
+        /**
+         * 判断下拉里是否已有指定值
+         * @param {Object} select jQuery 下拉对象
+         * @param {String} value 值
+         * @returns {Boolean}
+         */
+        function hasOption(select, value) {
+            var found = false;
+            select.find('option').each(function () {
+                if ($(this).val() === value) {
+                    found = true;
+                    return false;
+                }
+            });
+            return found;
+        }
+
+        /**
+         * 选中指定值；选项不存在时补一条，避免存量地址回显丢失
+         * @param {Object} select jQuery 下拉对象
+         * @param {String} value 值
+         */
+        function selectValue(select, value) {
+            if (!value) {
+                return;
             }
-            $('#province').append(option);
-        });
+            if (hasOption(select, value)) {
+                select.val(value);
+            } else {
+                appendOption(select, value, true);
+            }
+        }
 
-        //选择省份
-        $('#province').change(function () {
-            var val = $(this).val();
-            $('#city').html('<option>请选择城市</option>');
-            $('#district').html('<option>请选择县区</option>');
-            $.each(city, function(key, value){
-                if(value.text == val){
-                    provObj = value;
-                    //console.log(provObj);
-                    $.each(value.children, function(key2, value2){
-                        var option = '<option value="'+value2.text+'">'+value2.text+'</option>';
-                        $('#city').append(option);
+        /**
+         * 按省名查找省节点
+         * @param {String} name 省名
+         * @returns {Object|null} 省节点，未命中返回 null
+         */
+        function findProvince(name) {
+            var hit = null;
+            $.each(regionData, function (index, province) {
+                if (province.text === name) {
+                    hit = province;
+                    return false;
+                }
+            });
+            return hit;
+        }
+
+        /**
+         * 查找城市节点
+         * @description 重庆存在"市辖区/县"两个同名城市节点，优先返回包含该区县的节点；
+         *              存量城市名是分组名（如"市辖区"）时按区县归属匹配
+         * @param {Object} province 省节点
+         * @param {String} cityName 城市名
+         * @param {String} districtName 区县名
+         * @returns {Object|null} 城市节点，未命中返回 null
+         */
+        function findCity(province, cityName, districtName) {
+            var matched = null;
+            var contains = null;
+            $.each(province.children, function (index, city) {
+                var nameMatched = city.text === cityName || isGroupCity(cityName);
+                if (nameMatched && matched === null) {
+                    matched = city;
+                }
+                if (districtName) {
+                    $.each(city.children, function (i, district) {
+                        if (district.text === districtName) {
+                            contains = city;
+                            return false;
+                        }
                     });
                 }
             });
-        });
+            return contains || matched;
+        }
 
-        //选择城市
-        $('#city').change(function () {
-            var val = $(this).val();
-            $('#district').html('<option>请选择县区</option>');
-            $.each(provObj.children, function(key, value){
-                //console.log(key, value);
-                if(value.text == val){
-                    $.each(value.children, function(key2, value2){
-                        var option = '<option value="'+value2.text+'">'+value2.text+'</option>';
-                        $('#district').append(option);
-                    });
-                }
+        /**
+         * 回填三级联动
+         * @param {String} provinceName 省名
+         * @param {String} cityName 城市名
+         * @param {String} districtName 区县名
+         */
+        function renderRegion(provinceName, cityName, districtName) {
+            resetSelect(provinceSelect, '请选择省份');
+            $.each(regionData, function (index, province) {
+                appendOption(provinceSelect, province.text, province.text === provinceName);
+            });
+            selectValue(provinceSelect, provinceName);
+
+            resetSelect(citySelect, '请选择城市');
+            resetSelect(districtSelect, '请选择县区');
+
+            var province = findProvince(provinceSelect.val());
+            if (!province) {
+                selectValue(citySelect, cityName);
+                selectValue(districtSelect, districtName);
+                return;
+            }
+
+            var city = findCity(province, cityName, districtName);
+            $.each(province.children, function (index, item) {
+                appendOption(citySelect, item.text, item === city);
+            });
+            if (!city) {
+                selectValue(citySelect, cityName);
+                selectValue(districtSelect, districtName);
+                return;
+            }
+
+            $.each(city.children, function (index, district) {
+                appendOption(districtSelect, district.text, district.text === districtName);
+            });
+            selectValue(districtSelect, districtName);
+        }
+
+        // 选择省份：重置市/区
+        provinceSelect.on('change', function () {
+            var province = findProvince($(this).val());
+            resetSelect(citySelect, '请选择城市');
+            resetSelect(districtSelect, '请选择县区');
+            if (!province) {
+                return;
+            }
+            $.each(province.children, function (index, city) {
+                appendOption(citySelect, city.text, false);
             });
         });
+
+        // 选择城市：按选中项下标取节点，保证"重庆-市辖区/县"这类同名节点不串区
+        citySelect.on('change', function () {
+            var province = findProvince(provinceSelect.val());
+            resetSelect(districtSelect, '请选择县区');
+            if (!province) {
+                return;
+            }
+            // 第 0 项是占位项，按序号映射回城市节点
+            var city = province.children[this.selectedIndex - 1];
+            if (!city) {
+                return;
+            }
+            $.each(city.children, function (index, district) {
+                appendOption(districtSelect, district.text, false);
+            });
+        });
+
+        // 首次回填存量地址（旧数据省名先归一）
+        renderRegion(
+            normalizeProvince(provinceSelect.data('value')),
+            $.trim(citySelect.data('value') || ''),
+            $.trim(districtSelect.data('value') || '')
+        );
     });
 </script>

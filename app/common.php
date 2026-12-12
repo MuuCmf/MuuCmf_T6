@@ -377,16 +377,12 @@ if (!function_exists('curl_request')) {
         curl_setopt($curl, CURLOPT_TIMEOUT, max(1, (int) $timeout));
         curl_setopt($curl, CURLOPT_RETURNTRANSFER, 1);
 
-        // 按需开启严格证书校验：优先使用 php.ini 配置的 CA，其次使用项目内置 CA 包
-        // ini 给的 CA 路径可能落在 open_basedir 之外，直接 is_file() 会触发限制告警并被
-        // 框架错误处理器转成异常，因此在探测阶段抑制告警，探测不到再回退到内置 CA
+        // 按需开启严格证书校验：CA 包解析统一走 app\common\service\SslCaResolver
+        // （php.ini → 项目内置 extend/ssl/cacert.pem → 系统证书库），各模块共用同一套口径，
+        // 避免这里一套、micro/trace 又各写一套，改一处漏三处
         $sslCaFile = '';
         if ($verifySsl) {
-            $sslCaFile = ini_get('curl.cainfo') ?: ini_get('openssl.cafile');
-            if (!$sslCaFile || !@is_file($sslCaFile)) {
-                $rootPath = function_exists('root_path') ? root_path() : dirname(__DIR__) . DIRECTORY_SEPARATOR;
-                $sslCaFile = rtrim($rootPath, '/\\') . DIRECTORY_SEPARATOR . 'extend/ssl/cacert.pem';
-            }
+            $sslCaFile = (new \app\common\service\SslCaResolver())->resolve();
         }
         if ($sslCaFile && @is_file($sslCaFile)) {
             curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, true);

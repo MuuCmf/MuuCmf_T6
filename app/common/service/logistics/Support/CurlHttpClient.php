@@ -3,6 +3,7 @@
 namespace app\common\service\logistics\Support;
 
 use app\common\service\logistics\Contract\HttpClientInterface;
+use app\common\service\SslCaResolver;
 use think\facade\Log;
 
 /**

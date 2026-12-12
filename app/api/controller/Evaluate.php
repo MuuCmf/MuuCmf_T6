@@ -128,7 +128,7 @@ class Evaluate extends Api
                 return '';
             }
             return $url;
-        }, $images), static fn($url) => $url !== ''));
+        }, $images), static function ($url) { return $url !== ''; }));
         $images = array_slice($images, 0, 6);
         // images 列为 varchar(600)，按累计长度截断，避免超长写入被截断或报错
         $picked = [];

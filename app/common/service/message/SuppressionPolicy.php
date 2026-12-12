@@ -126,10 +126,12 @@ class SuppressionPolicy
      */
     public function freqRule(array $config): array
     {
+        // 默认值与 ScrmConfig 保持同一口径（fail-closed）：缺键时按"开启、24小时、1次"处理，
+        // 不能一边默认开启、一边默认放行，否则同一份配置在不同入口得到相反结论。
         return [
-            'enabled'      => (int)($config['freq_enabled'] ?? 0) === 1,
+            'enabled'      => (int)($config['freq_enabled'] ?? 1) === 1,
             'window_hours' => max(1, (int)($config['freq_window_hours'] ?? 24)),
-            'max'          => max(0, (int)($config['freq_max_per_window'] ?? 0)),
+            'max'          => max(0, (int)($config['freq_max_per_window'] ?? 1)),
         ];
     }
 
