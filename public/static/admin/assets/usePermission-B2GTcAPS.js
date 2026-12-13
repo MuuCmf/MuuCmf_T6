@@ -1,0 +1,1 @@
+import{kr as s}from"./ep-alert-B7D3By9I.js";import{i as r}from"./index-daK1tp_g.js";function n(){const n=r(),e=s(()=>Array.isArray(n.userInfo.permissions)?n.userInfo.permissions:[]);return{permissions:e,can:s=>{const r=e.value;return!!r.length&&(r.includes("*")||r.includes(s))}}}export{n as t};
