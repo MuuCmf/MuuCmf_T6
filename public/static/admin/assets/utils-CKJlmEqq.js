@@ -1,1 +1,0 @@
-import{r}from"./rolldown-runtime-DV_9Vvz3.js";import{l as t}from"./dayjs-DumcggLW.js";t();function o(r){return navigator.clipboard.writeText(r).then(()=>!0).catch(()=>!1)}export{o as t};
