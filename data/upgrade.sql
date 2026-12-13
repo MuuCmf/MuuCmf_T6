@@ -1,5 +1,11 @@
 
-ALTER TABLE `muucmf_keywords` ADD `ip` VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'ip' AFTER `recommend`;
+-- keywords 增加 ip 字段（幂等：重复执行不会因字段已存在而中断升级）
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_keywords' AND COLUMN_NAME = 'ip');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_keywords` ADD COLUMN `ip` varchar(255) NOT NULL DEFAULT '''' COMMENT ''ip'' AFTER `recommend`',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 UPDATE `muucmf_menu` SET `url` = 'admin/Action/list' WHERE `muucmf_menu`.`id` = '4B50BE30-7560-B98B-EA20-7EDBD8E18806';
 UPDATE `muucmf_action` SET `rule` = '[{\"table\":\"member\",\"field\":\"1\",\"rule\":\"10\",\"cycle\":\"24\",\"max\":\"1\"}]' WHERE `muucmf_action`.`id` = 3;
 
@@ -229,7 +235,7 @@ ON DUPLICATE KEY UPDATE
 CREATE TABLE IF NOT EXISTS `muucmf_failed_jobs` (
   `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
   `connection` varchar(255) NOT NULL DEFAULT '' COMMENT '队列连接',
-  `queue` varchar(255) NOT NULL DEFAULT '' COMMENT '队列名',
+  `queue` varchar(100) NOT NULL DEFAULT '' COMMENT '队列名',
   `payload` longtext NULL COMMENT '原始任务载荷',
   `exception` longtext NULL COMMENT '异常堆栈',
   `fail_time` datetime DEFAULT NULL COMMENT '失败时间',
@@ -1292,5 +1298,27 @@ WHERE TRIM(`pos_province`) IN (
         '香港特别行政区', '香　港', '澳门特别行政区', '澳　门'
     )
     OR `pos_province` <> TRIM(`pos_province`);
+
+-- 队列失败任务表 queue 列宽收敛：MySQL 5.6 默认单索引上限 767 字节，
+-- 原 varchar(255) 与 fail_time 组成的 idx_queue_time 达 1025 字节，5.6 建表会报 1071。
+-- 队列名实际远小于 100 字符，收敛后索引 405 字节，5.6/5.7/8.0 均可建表。
+ALTER TABLE `muucmf_failed_jobs` MODIFY COLUMN `queue` varchar(100) NOT NULL DEFAULT '' COMMENT '队列名';
+
+-- ---------- 队列监控菜单与权限节点（幂等） ----------
+-- 页面语义由“消息队列管理”调整为“队列监控”，只做运行态观测与失败任务处置。
+UPDATE `muucmf_menu`
+SET `title` = '队列监控', `group` = '异步任务', `icon` = 'exchange'
+WHERE `id` = 'E400FF60-A02F-1A24-A28F-CF687914B8D3';
+
+INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`)
+SELECT m.id, m.title, m.pid, m.sort, m.url, m.hide, m.type, m.tip, m.`group`, m.is_dev, m.icon, m.module
+FROM (
+  SELECT 'E400FF60-A02F-1A24-A28F-CF687914B8D4' AS id, '队列状态' AS title, 'E400FF60-A02F-1A24-A28F-CF687914B8D3' AS pid, 0 AS sort, 'admin/queue/status' AS url, 1 AS hide, 0 AS type, '' AS tip, '异步任务' AS `group`, 0 AS is_dev, '' AS icon, 'admin' AS module
+  UNION ALL SELECT 'E400FF60-A02F-1A24-A28F-CF687914B8D5', '队列任务', 'E400FF60-A02F-1A24-A28F-CF687914B8D3', 1, 'admin/queue/jobs', 1, 0, '', '异步任务', 0, '', 'admin'
+  UNION ALL SELECT 'E400FF60-A02F-1A24-A28F-CF687914B8D6', '失败任务', 'E400FF60-A02F-1A24-A28F-CF687914B8D3', 2, 'admin/queue/failed', 1, 0, '', '异步任务', 0, '', 'admin'
+  UNION ALL SELECT 'E400FF60-A02F-1A24-A28F-CF687914B8D7', '失败任务重试', 'E400FF60-A02F-1A24-A28F-CF687914B8D3', 3, 'admin/queue/failedretry', 1, 0, '', '异步任务', 0, '', 'admin'
+  UNION ALL SELECT 'E400FF60-A02F-1A24-A28F-CF687914B8D8', '失败任务删除', 'E400FF60-A02F-1A24-A28F-CF687914B8D3', 4, 'admin/queue/faileddelete', 1, 0, '', '异步任务', 0, '', 'admin'
+) AS m
+WHERE NOT EXISTS (SELECT 1 FROM `muucmf_menu` x WHERE x.id = m.id);
 
 

@@ -281,14 +281,20 @@ Route::group('pc', function () {
     Route::any('user', 'admin/Pc/user');
 });
 
-// 消息队列管理
+// 队列监控
 Route::group('queue', function () {
-    // 消息队列状态
+    // 队列运行状态
     Route::get('status', 'admin/Queue/status');
-    // 消息队列列表
+    // 队列任务列表（兼容旧入口，默认返回待处理任务）
     Route::get('list', 'admin/Queue/list');
-    // 消息队列详情
-    Route::get('detail', 'admin/Queue/detail');
+    // 按状态查询队列任务
+    Route::get('jobs', 'admin/Queue/jobs');
+    // 失败任务列表
+    Route::get('failed', 'admin/Queue/failed');
+    // 失败任务重试
+    Route::post('failed/retry', 'admin/Queue/failedRetry');
+    // 失败任务删除
+    Route::post('failed/delete', 'admin/Queue/failedDelete');
 });
 
 Route::group('role', function () {

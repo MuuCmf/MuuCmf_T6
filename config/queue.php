@@ -11,6 +11,12 @@
 
 return [
     'default'     => 'redis',
+    // 消息中心分批投递间隔（秒），可按 worker 负载调整
+    'message_batch_delay' => 1,
+    // 队列监控：待处理 + 延迟任务超过该值视为积压预警
+    'monitor_backlog_warning' => 1000,
+    // 队列监控：近 24 小时失败任务超过该值视为异常预警
+    'monitor_failed_warning' => 50,
     'connections' => [
         'sync'     => [
             'type' => 'sync',
