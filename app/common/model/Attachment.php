@@ -780,11 +780,27 @@ class Attachment extends Base
                     if (intval($height) == 0 || intval($width) == 0) {
                         return 0;
                     }
+                    // 原图像素过大时跳过 GD 解码，直接回退原图，避免内存耗尽导致 PHP 致命错误
+                    if (!$this->canDecodeImage($old_image_width, $old_image_height)) {
+                        $info['src'] = request()->domain() . '/attachment/' . str_replace('//', '/', $oldFile);
+                        $info['width'] = $old_image_width;
+                        $info['height'] = $old_image_height;
+                        return $info;
+                    }
                     // 打开图片并处理
-                    $thumb = Image::open($UPLOAD_PATH . $filename);
-                    //默认裁切类型标识缩略图居中裁剪类型，先写死，后续版本增加后台设置
-                    $thumb->thumb($width, $height, Image::THUMB_CENTER);
-                    $thumb->save($UPLOAD_PATH . $thumbFile);
+                    try {
+                        $thumb = Image::open($UPLOAD_PATH . $filename);
+                        //默认裁切类型标识缩略图居中裁剪类型，先写死，后续版本增加后台设置
+                        $thumb->thumb($width, $height, Image::THUMB_CENTER);
+                        $thumb->save($UPLOAD_PATH . $thumbFile);
+                    } catch (\Throwable $e) {
+                        // 解码或缩略图写入失败时清理残留文件并回退原图，避免请求直接 500
+                        @unlink($UPLOAD_PATH . $thumbFile);
+                        $info['src'] = request()->domain() . '/attachment/' . str_replace('//', '/', $oldFile);
+                        $info['width'] = $old_image_width;
+                        $info['height'] = $old_image_height;
+                        return $info;
+                    }
                     $info['src'] = request()->domain() . '/attachment/' . str_replace('//', '/', $thumbFile);
                     $info['width'] = $old_image_width;
                     $info['height'] = $old_image_height;
@@ -793,6 +809,65 @@ class Attachment extends Base
                 }
             }
         }
+    }
+
+    /**
+     * 判断当前内存条件下是否允许用 GD 解码指定尺寸的图片
+     *
+     * GD 解码大图的内存峰值约为「像素数 × 12 字节」，这里按可用内存的 80% 预判，
+     * 超过预算时跳过缩略图生成并回退原图，避免内存耗尽触发不可捕获的致命错误。
+     *
+     * @param int $width  原图宽
+     * @param int $height 原图高
+     * @return bool
+     */
+    protected function canDecodeImage($width, $height)
+    {
+        $pixels = (float) $width * (float) $height;
+        if ($pixels <= 0) {
+            return false;
+        }
+
+        // 单张图解码像素上限，避免超大图长时间占用 CPU（约 4000×4000）
+        if ($pixels > 16000000) {
+            return false;
+        }
+
+        $limit = $this->getMemoryLimitBytes();
+        if ($limit <= 0) {
+            return true;
+        }
+
+        // 预留 8MB 给缩略图画布与编码开销
+        $estimate = $pixels * 12 + 8 * 1024 * 1024;
+        $available = $limit - memory_get_usage(true);
+
+        return $estimate <= $available * 0.8;
+    }
+
+    /**
+     * 解析 memory_limit 配置为字节数，-1 表示不限制
+     *
+     * @return int
+     */
+    protected function getMemoryLimitBytes()
+    {
+        $value = trim((string) ini_get('memory_limit'));
+        if ($value === '' || $value === '-1') {
+            return -1;
+        }
+
+        $unit = strtolower(substr($value, -1));
+        $bytes = (float) $value;
+        if ($unit === 'g') {
+            $bytes *= 1024 * 1024 * 1024;
+        } elseif ($unit === 'm') {
+            $bytes *= 1024 * 1024;
+        } elseif ($unit === 'k') {
+            $bytes *= 1024;
+        }
+
+        return (int) $bytes;
     }
 
     /** 
