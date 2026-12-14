@@ -41,7 +41,12 @@ class Author extends Validate
             $AuthorModel = new AuthorModel();
             $map = [];
             $map[] = ['uid', '=', $value];
-            $map[] = ['status', 'in', [0, 1, -1, -2]];
+            // 同一用户在不同店铺可以分别入驻，唯一性必须限定在当前店铺
+            if (!empty($data['shopid'])) {
+                $map[] = ['shopid', '=', $data['shopid']];
+            }
+            // 驳回(-2)/删除(-3) 不占用唯一名额，允许重新提交
+            $map[] = ['status', 'in', [0, 1, -1]];
             if (!empty($data['id'])) {
                 $map[] = ['id', '<>', $data['id']];
             }

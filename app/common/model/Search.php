@@ -56,6 +56,21 @@ class Search extends Base
     }
 
     /**
+     * 删除单条索引
+     *
+     * 资料/内容下架、删除、驳回时调用，避免全局搜索继续命中不可访问内容。
+     */
+    public function remove($shopid, $app, $info_id, $info_type)
+    {
+        return $this->where([
+            ['shopid', '=', $shopid],
+            ['app', '=', $app],
+            ['info_id', '=', $info_id],
+            ['info_type', '=', $info_type],
+        ])->delete();
+    }
+
+    /**
      * 单条数据处理
      */
     public function handle($data)
