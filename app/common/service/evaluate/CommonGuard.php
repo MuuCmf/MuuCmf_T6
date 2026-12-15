@@ -36,4 +36,12 @@ class CommonGuard implements EvaluateGuardInterface
             'evaluate' => 1,
         ];
     }
+
+    /**
+     * 默认允许自动补评价；需要「必须实际消费才能评价」的模块自行覆盖
+     */
+    public function autoEvaluable(array $order): bool
+    {
+        return true;
+    }
 }

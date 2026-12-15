@@ -7,6 +7,7 @@ use app\common\model\Orders as OrdersModel;
 use app\common\model\Evaluate as EvaluateModel;
 use app\common\service\aftersale\RefundStatus;
 use app\common\service\CrontabLock;
+use app\common\service\evaluate\EvaluateGuardRegistry;
 use think\Exception;
 use think\facade\Db;
 
@@ -44,7 +45,7 @@ class Evaluate
             return true;
         }
 
-        $stats = ['scanned' => 0, 'evaluated' => 0, 'skipped' => 0, 'failed' => 0];
+        $stats = ['scanned' => 0, 'evaluated' => 0, 'skipped' => 0, 'no_usage' => 0, 'failed' => 0];
 
         Db::startTrans();
         try {
@@ -90,6 +91,33 @@ class Evaluate
             }
 
             if (!empty($lists)) {
+                // 按应用约定过滤：模块可以要求「必须实际消费过」才允许自动补评价。
+                // 本任务只捞 status=4；local 的过期单停在 2/3，本来就进不到这里，
+                // 这里的守卫是对「4 = 已消费」这一状态语义的二次确认（默认实现直接放行）。
+                $evaluable = [];
+                $noUsage = [];
+                foreach ($lists as $item) {
+                    $guard = EvaluateGuardRegistry::resolve((string)($item['app'] ?? ''));
+                    if ($guard->autoEvaluable($item)) {
+                        $evaluable[] = $item;
+                    } else {
+                        $noUsage[] = intval($item['id']);
+                    }
+                }
+                if (!empty($noUsage)) {
+                    // 标记为「无需自动评价」（evaluate=-1）：不写评价、不改状态，
+                    // 只把订单移出扫描窗口，否则这类订单会每轮占满 limit(100)，
+                    // 把真正待评价的订单永久饿死
+                    Db::name('orders')->where('id', 'in', $noUsage)->where('evaluate', 0)->update([
+                        'evaluate'    => -1,
+                        'update_time' => time(),
+                    ]);
+                    $stats['no_usage'] = count($noUsage);
+                }
+                $lists = $evaluable;
+            }
+
+            if (!empty($lists)) {
                 //写入评价
                 $evaluate_data = [];
                 foreach ($lists as $item) {
@@ -131,7 +159,7 @@ class Evaluate
                 'shopid' => $shopid,
                 'cid'    => $task_id,
                 'description'   =>  '扫描 ' . $stats['scanned'] . ' 单，自动评价 ' . $stats['evaluated']
-                    . ' 单，售后跳过 ' . $stats['skipped'] . ' 单，失败 0 单',
+                    . ' 单，售后跳过 ' . $stats['skipped'] . ' 单，无需自动评价 ' . $stats['no_usage'] . ' 单，失败 0 单',
             ]);
             return true;
         } catch (\Exception $e) {

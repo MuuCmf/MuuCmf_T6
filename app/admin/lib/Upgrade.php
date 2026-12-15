@@ -867,17 +867,27 @@ class Upgrade
             $warnings[] = 'max_execution_time=' . $max_execution_time . ' 偏小，升级可能中断';
         }
 
-        // 依赖变化必须阻断：vendor 与 composer 文件不在在线替换范围内，静默跳过会导致类不存在
+        // 依赖变化：vendor/ 与 composer.lock 不在在线替换范围内，静默跳过会导致类不存在
+        // 或锁定版本与代码不符，必须阻断
         $dependency = [];
+        $composerConfig = [];
         foreach ($files as $file) {
             $name = str_replace('\\', '/', (string) ($file['name'] ?? ''));
-            if ($name === 'composer.json' || $name === 'composer.lock' || strpos($name, 'vendor/') === 0) {
+            if ($name === 'composer.lock' || strpos($name, 'vendor/') === 0) {
                 $dependency[$name] = $name;
+            } elseif ($name === 'composer.json') {
+                $composerConfig[$name] = $name;
             }
         }
         if (!empty($dependency)) {
             $blockers[] = '本次升级包含依赖变化（' . implode('、', array_slice(array_values($dependency), 0, 3))
                 . ' 等 ' . count($dependency) . ' 项），请先重建部署镜像或执行 composer install 后重试';
+        }
+        if (!empty($composerConfig) && !isset($dependency['composer.lock'])) {
+            // composer.json 单独变化（composer.lock 未变）不改变已锁定版本，不会出现类不存在；
+            // 首次安装/首次更新时，本地脚本或 autoload 配置与发布模板的差异不应拦住整个流程，
+            // 降级为提醒，升级后由运维执行 dump-autoload 核对
+            $warnings[] = '本次升级包含 composer.json 变更（composer.lock 未变），升级完成后请执行 composer dump-autoload 核对 autoload 与脚本配置';
         }
 
         return [
