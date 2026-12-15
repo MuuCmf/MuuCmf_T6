@@ -8,6 +8,7 @@ use think\facade\View;
 use app\common\controller\Common;
 use app\common\model\Search as SearchModel;
 use app\common\model\Keywords as KeywordsModel;
+use app\common\service\OrderParser;
 
 class Search extends Common
 {
@@ -48,13 +49,8 @@ class Search extends Common
             View::assign('order_field', $order_field);
             $order_type = input('order_type', 'desc', 'text');
             View::assign('order_type', $order_type);
-            // 定义允许排序的字段白名单
-            $allowed_fields = ['id', 'create_time', 'update_time'];
-            $allowed_types = ['asc', 'desc'];
-            // 白名单验证
-            $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
-            $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
-            $order = $order_field . ' ' . $order_type;
+            // 排序：字段白名单取自表结构，非法字段回退 id（框架对非法 order 表达式会直接抛异常）
+            $order = OrderParser::buildByTable('search', $order_field, $order_type);
             // 显示数量
             $rows = input('rows', 20, 'intval');
             // 查询条件
