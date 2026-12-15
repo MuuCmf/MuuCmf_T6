@@ -1,0 +1,142 @@
+<?php
+
+namespace app\common\service\lbs;
+
+/**
+ * LBS 配置值对象
+ *
+ * common 层不应该知道 activity/local 的 `map.lbs` JSON 结构；调用方可以继续传数组，
+ * 由本类在边界处转换一次。这样 Lbs 内部只依赖 `enabled/provider/serverKey/cacheHours`
+ * 四个语义，不直接读配置数组的键名。
+ *
+ * 数组输入保持与后台 `map.lbs` 一致：
+ * - enable      0/1
+ * - provider    qq / baidu / 空（空表示跟随前台地图服务商）
+ * - server_key  服务端逆地理密钥
+ * - cache_hours 逆地理缓存小时数
+ *
+ * 兼容旧配置：后端历史值 `tencent` 等价于 `qq`；前台地图 `amap/gaode/tencent`
+ * 统一按腾讯逆地理处理（高德没有服务端逆地理适配器，但两者同为 GCJ02）。
+ */
+final class LbsConfig
+{
+    /** @var bool 同城/LBS 开关 */
+    private $enabled;
+
+    /** @var string 配置的服务商；空表示跟随前台地图服务商 */
+    private $provider;
+
+    /** @var string 服务端密钥 */
+    private $serverKey;
+
+    /** @var int 缓存小时数 */
+    private $cacheHours;
+
+    /** @var string 前台地图服务商，provider 为空时使用 */
+    private $cloud;
+
+    public function __construct(
+        bool $enabled,
+        string $provider,
+        string $serverKey,
+        int $cacheHours = 168,
+        string $cloud = ''
+    ) {
+        $this->enabled    = $enabled;
+        $this->provider   = self::normalizeProvider($provider);
+        $this->serverKey  = trim($serverKey);
+        $this->cacheHours  = max(1, $cacheHours);
+        $this->cloud      = self::normalizeCloud($cloud);
+    }
+
+    /**
+     * 服务商归一化：历史值 tencent 统一为 qq
+     *
+     * 单独暴露为 public，配置保存侧和测试可以复用同一套规则，避免
+     * LocalConfig 与 common/Lbs 各维护一份枚举后再次漂移。
+     */
+    public static function normalizeProvider(string $provider): string
+    {
+        $provider = strtolower(trim($provider));
+
+        return $provider === 'tencent' ? 'qq' : $provider;
+    }
+
+    /**
+     * 前台地图服务商归一化
+     *
+     * 高德/腾讯都是 GCJ02，但服务端只有腾讯/百度逆地理适配器：
+     * amap/gaode/tencent 都按腾讯处理，百度保持百度。
+     */
+    public static function normalizeCloud(string $cloud): string
+    {
+        $cloud = strtolower(trim($cloud));
+
+        return in_array($cloud, ['amap', 'gaode', 'tencent'], true) ? 'qq' : $cloud;
+    }
+
+    /**
+     * 从 `map.lbs` 数组（或已有对象）构造
+     *
+     * @param mixed  $lbs
+     * @param string $cloud 前台地图服务商
+     */
+    public static function fromArray($lbs, string $cloud = ''): self
+    {
+        if ($lbs instanceof self) {
+            return $cloud === '' ? $lbs : $lbs->withCloud($cloud);
+        }
+
+        $lbs = is_array($lbs) ? $lbs : [];
+
+        return new self(
+            intval($lbs['enable'] ?? 0) === 1,
+            (string) ($lbs['provider'] ?? ''),
+            (string) ($lbs['server_key'] ?? ''),
+            (int) ($lbs['cache_hours'] ?? 168),
+            $cloud
+        );
+    }
+
+    /**
+     * 覆盖前台地图服务商，返回新对象
+     */
+    public function withCloud(string $cloud): self
+    {
+        $clone        = clone $this;
+        $clone->cloud = self::normalizeCloud($cloud);
+
+        return $clone;
+    }
+
+    public function enabled(): bool
+    {
+        return $this->enabled;
+    }
+
+    /**
+     * 配置里显式指定的服务商；空表示跟随 cloud
+     */
+    public function provider(): string
+    {
+        return $this->provider;
+    }
+
+    /**
+     * 前台地图服务商
+     */
+    public function cloud(): string
+    {
+        return $this->cloud;
+    }
+
+    public function serverKey(): string
+    {
+        return $this->serverKey;
+    }
+
+    public function cacheHours(): int
+    {
+        return $this->cacheHours;
+    }
+}

@@ -2,13 +2,16 @@
 
 namespace app\common\queue;
 
+use app\common\service\DbKeepAlive;
+
 /**
  * 队列 Worker 兼容实现
  *
  * 1. vendor 自带的 think\queue\Worker 仅用 extension_loaded('pcntl') 判断信号能力，
  *    线上常通过 disable_functions 禁用 pcntl_* 函数，这里改为以函数是否真实可调用来判断；
  * 2. 每轮轮询写入 worker 心跳，空闲进程也能被后台队列监控识别；
- * 3. 每处理一个任务累加分钟级吞吐计数，供后台展示 5 分钟处理量。
+ * 3. 每处理一个任务累加分钟级吞吐计数，供后台展示 5 分钟处理量；
+ * 4. 每个任务前后做数据库连接保活，避免常驻进程复用已被 MySQL 断开的连接（错误码 2006）。
  */
 class Worker extends \think\queue\Worker
 {
@@ -72,10 +75,19 @@ class Worker extends \think\queue\Worker
      */
     public function process($connection, $job, $maxTries = 0, $delay = 0)
     {
+        // 任务开始前探活：worker 常驻会把 PDO 连接保留到 MySQL wait_timeout 之后
+        DbKeepAlive::ensure();
+
         $queues = $this->normalizeQueueNames((string)$job->getQueue(), (string)$connection);
         $this->markProcessed((string)$connection, $queues[0]);
 
-        parent::process($connection, $job, $maxTries, $delay);
+        try {
+            parent::process($connection, $job, $maxTries, $delay);
+        } catch (\Throwable $e) {
+            // 失败多为连接被服务端断开（2006）：立即探测/重建，避免后续任务与状态回写继续失败
+            DbKeepAlive::ensure(true);
+            throw $e;
+        }
     }
 
     /**

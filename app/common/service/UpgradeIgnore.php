@@ -25,7 +25,6 @@ class UpgradeIgnore
         'config/cache.php',
         'config/database.php',
         'config/jwt.php',
-        'config/queue.php',
         'runtime/',
         '.idea',
         '.gitignore',

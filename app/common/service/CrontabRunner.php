@@ -27,6 +27,9 @@ class CrontabRunner
 
     public static function run(int $taskId, array $context = []): array
     {
+        // 调度进程常驻：先探测数据库连接，避免任务踩在 MySQL 已断开的连接上（错误码 2006）
+        DbKeepAlive::ensure();
+
         $now = time();
         $runNo = (string)($context['run_no'] ?? '');
         try {

@@ -16,7 +16,7 @@ namespace app\common\service;
  * 也容易各模块各存一份、口径慢慢跑偏。
  *
  * 本类只负责"数据加载 + 基础查询"。场景化逻辑（例如 IP 地域串解析）留在各模块
- * 自己的服务里，如 `app\activity\service\CityDict::resolve()`。
+ * 自己的服务里，如 `app\common\service\lbs\IpRegion::resolve()`。
  */
 class RegionDict
 {
@@ -25,6 +25,23 @@ class RegionDict
 
     /** 老位置，仅在数据文件尚未迁移时作兼容回退 */
     const LEGACY_RELATIVE = 'app/activity/data/city.php';
+
+    /**
+     * 省级行政区划前缀（含港澳台 66/67/68）
+     *
+     * 仅作为城市字典不可用时的兜底弱校验；正常情况下 {@see normalizeCode()}
+     * 直接按城市字典判断。
+     */
+    const PROVINCE_PREFIXES = [
+        '11', '12', '13', '14', '15',
+        '21', '22', '23',
+        '31', '32', '33', '34', '35', '36', '37',
+        '41', '42', '43', '44', '45', '46',
+        '50', '51', '52', '53', '54',
+        '61', '62', '63', '64', '65',
+        '66', '67', '68',
+        '71', '81', '82',
+    ];
 
     /** @var array{cities: array, alias: array}|null 进程内缓存，避免同一请求重复读文件 */
     protected static $data = null;
@@ -108,6 +125,34 @@ class RegionDict
         $code = trim($code);
 
         return $code === '' ? [] : (self::load()['cities'][$code] ?? []);
+    }
+
+    /**
+     * 城市编码归一化
+     *
+     * 4 位数字 → 查城市字典；字典里没有的一律丢弃（不允许存"查无此城"的码）。
+     * 字典文件缺失时退回省份前缀弱校验，不阻断同城功能。
+     *
+     * @param mixed $code 原始城市码
+     * @return string 合法返回 4 位码，否则空串
+     */
+    public static function normalizeCode($code): string
+    {
+        if (!is_scalar($code)) {
+            return '';
+        }
+        $code = trim((string) $code);
+        if (!preg_match('/^\d{4}$/', $code)) {
+            return '';
+        }
+        if (self::has($code)) {
+            return $code;
+        }
+        if ((int) (self::meta()['count'] ?? 0) > 0) {
+            return '';
+        }
+
+        return in_array(substr($code, 0, 2), self::PROVINCE_PREFIXES, true) ? $code : '';
     }
 
     /**

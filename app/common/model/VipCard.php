@@ -91,7 +91,7 @@ class VipCard extends Base
                     unset($card_list[$key]);
                 } else {
                     //根据折扣计算该会员价格
-                    $val['member_price'] = intval($product_data['price'] * ($val['discount'] / 10));
+                    $val['member_price'] = intval(round($product_data['price'] * ($val['discount'] / 10)));
                     $val['member_price'] = sprintf("%.2f", $val['member_price'] / 100);
                 }
             }else{
@@ -100,7 +100,7 @@ class VipCard extends Base
                     unset($card_list[$key]);
                 } else {
                     //根据折扣计算该会员价格
-                    $val['member_price'] = intval($product_data['price'] * ($val['discount'] / 10));
+                    $val['member_price'] = intval(round($product_data['price'] * ($val['discount'] / 10)));
                     $val['member_price'] = sprintf("%.2f", $val['member_price'] / 100);
                 }
             }
@@ -169,7 +169,7 @@ class VipCard extends Base
                         unset($vip_list[$key]);
                     } else {
                         //根据折扣计算该会员价格
-                        $member_price = intval($product_data['price'] * ($val['vip_card_info']['discount'] / 10));
+                        $member_price = intval(round($product_data['price'] * ($val['vip_card_info']['discount'] / 10)));
                         $val['member_price'] = sprintf("%.2f", floatval($member_price / 100));
                     }
                 }else{
@@ -178,7 +178,7 @@ class VipCard extends Base
                         unset($vip_list[$key]);
                     } else {
                         //根据折扣计算该会员价格
-                        $member_price = intval($product_data['price'] * ($val['vip_card_info']['discount'] / 10));
+                        $member_price = intval(round($product_data['price'] * ($val['vip_card_info']['discount'] / 10)));
                         $val['member_price'] = sprintf("%.2f", floatval($member_price / 100));
                     }
                 }
@@ -275,7 +275,7 @@ class VipCard extends Base
                         unset($vip_card_list[$key]);
                     } else {
                         //根据折扣计算该会员价格
-                        $member_price = intval($product_data['price'] * ($val['discount'] / 10));
+                        $member_price = intval(round($product_data['price'] * ($val['discount'] / 10)));
                         $val['member_price'] = sprintf("%.2f", floatval($member_price / 100));
                     }
                 }else{
@@ -284,7 +284,7 @@ class VipCard extends Base
                         unset($vip_card_list[$key]);
                     } else {
                         //根据折扣计算该会员价格
-                        $member_price = intval($product_data['price'] * ($val['discount'] / 10));
+                        $member_price = intval(round($product_data['price'] * ($val['discount'] / 10)));
                         $val['member_price'] = sprintf("%.2f", floatval($member_price / 100));
                     }
                 }

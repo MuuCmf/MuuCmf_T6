@@ -125,7 +125,7 @@ class Orders extends Api
                 // 事务提交后由各应用服务补发支付成功站内信，失败不影响下单结果
                 if (intval($order['paid'] ?? 0) === 1 && method_exists($appOrdersService, 'notifyPaid')) {
                     try {
-                        $appOrdersService->notifyPaid($order);
+                        $appOrdersService->notifyPaid($this->rawCentOrder($order, $rawOrder));
                     } catch (\Throwable $e) {
                         \think\facade\Log::warning('[order] paid notify failed: ' . $e->getMessage());
                     }
@@ -206,18 +206,28 @@ class Orders extends Api
     public function detail()
     {
         $uid = get_uid();
-        $order_no = $this->params['order_no'];
+        $order_no = (string)($this->params['order_no'] ?? '');
         $order_data = $this->OrdersModel->getDataByOrderNo($order_no);
-        $order_data = $this->OrdersLogic->formatData($order_data);
-        if ($uid != $order_data['uid']) {
+        // 先判空再格式化：订单号不存在时 formatData 访问 null 会抛出 PHP 错误并泄露行号
+        if (empty($order_data)) {
+            return $this->error('订单不存在');
+        }
+        if (is_object($order_data) && method_exists($order_data, 'toArray')) {
+            $order_data = $order_data->toArray();
+        }
+        // 先校验归属再做格式化，避免无关用户探测订单是否存在
+        if (intval($uid) !== intval($order_data['uid'] ?? 0)) {
             return $this->error('非法操作');
         }
+        $order_data = $this->OrdersLogic->formatData($order_data);
 
-        // pc端商品路径
-        if ($order_data['order_info_type'] == 'vipcard') {
-            $return_url = url('ucenter/Vip/detail', $order_data['products']['link']['param']);
-        } else {
-            $return_url = url($order_data['app'] . '/' . $order_data['products']['link']['url'], $order_data['products']['link']['param']);
+        // pc端商品路径：历史订单可能缺少 products.link，不能让详情接口整体报错
+        $link = $order_data['products']['link'] ?? [];
+        $return_url = '';
+        if (($order_data['order_info_type'] ?? '') == 'vipcard' && !empty($link['param'])) {
+            $return_url = url('ucenter/Vip/detail', $link['param']);
+        } elseif (!empty($link['url']) && !empty($order_data['app'])) {
+            $return_url = url($order_data['app'] . '/' . $link['url'], $link['param'] ?? []);
         }
 
         // 售后进度以售后单为事实来源：orders.refund 在拒绝/关闭后会回置 0，仅靠订单字段无法展示
@@ -316,19 +326,27 @@ class Orders extends Api
                 }
 
                 // 验证订单状态: 只能删除已取消订单(status=0)或已完成订单(status=5)
-                if (!in_array($order['status'], [0, 5])) {
+                if (!in_array(intval($order['status']), [0, 5], true)) {
                     return $this->error('该订单状态不允许删除');
                 }
+                // 已支付订单涉及资金与权益，不允许用户直接删除；有售后记录的订单也必须保留凭证
+                if (intval($order['paid'] ?? 0) === 1) {
+                    return $this->error('已支付订单请通过售后或退款处理，不能直接删除');
+                }
+                if (intval($order['refund'] ?? 0) !== 0) {
+                    return $this->error('该订单存在售后记录，不能删除');
+                }
 
-                // 更新订单状态为已删除
-                $update_data = [
-                    'id' => $order['id'],
-                    'status' => -1,
-                ];
-                $res = $this->OrdersModel->edit($update_data);
+                // 条件更新（CAS）：校验通过后状态可能被后台并发修改，避免把已支付订单覆盖为已删除
+                $res = $this->OrdersModel
+                    ->where('id', intval($order['id']))
+                    ->whereIn('status', [0, 5])
+                    ->where('paid', 0)
+                    ->where('refund', 0)
+                    ->update(['status' => -1]);
 
                 if (!$res) {
-                    throw new Exception('删除订单失败');
+                    throw new Exception('订单状态已变更，请刷新后重试');
                 }
 
                 Db::commit();
@@ -359,5 +377,27 @@ class Orders extends Api
         $user = query_user($uid, ['mobile']);
         $mobile = is_array($user) ? ($user['mobile'] ?? '') : '';
         return trim((string) $mobile) !== '';
+    }
+
+    /**
+     * 还原订单金额的原始「分」单位，供 step()/notifyPaid() 等按分计算的业务使用
+     *
+     * formatData() 会把 paid_fee / price / products.price 转成「元」字符串，
+     * 直接传给按分计算的逻辑会造成 100 倍误差。
+     *
+     * @param array $formatted 已格式化的订单
+     * @param array $raw       数据库原始订单行
+     * @return array
+     */
+    private function rawCentOrder(array $formatted, array $raw): array
+    {
+        $formatted['paid_fee'] = intval($raw['paid_fee'] ?? 0);
+        $formatted['price'] = intval($raw['price'] ?? 0);
+        if (isset($formatted['products']) && is_array($formatted['products'])) {
+            $rawProducts = json_decode((string) ($raw['products'] ?? ''), true) ?: [];
+            $formatted['products']['price'] = intval($rawProducts['price'] ?? 0);
+        }
+
+        return $formatted;
     }
 }

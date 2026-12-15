@@ -58,6 +58,7 @@ class Orders extends Base
         'douyin' => '抖音',
         'baidu'  => '百度',
         'offline' => '线下支付',
+        'balance' => '余额支付',
         'score' => '积分',
         'convert' => '兑换码',
         'password' => '密码',
@@ -70,11 +71,14 @@ class Orders extends Base
      */
     public function formatData($data)
     {
+        if (empty($data)) {
+            return $data;
+        }
         // 统一将模型对象转为数组，确保后续清洗与字段补齐基于数组进行
         if (is_object($data) && method_exists($data, 'toArray')) {
             $data = $data->toArray();
         }
-        if($data['app'] == 'vip' || $data['order_info_type'] == 'vipcard'){
+        if (($data['app'] ?? '') == 'vip' || ($data['order_info_type'] ?? '') == 'vipcard') {
             $order_namespace = "app\\common\\logic\\Orders";
             if (class_exists($order_namespace)) {
                 $appOrdersLogic = new $order_namespace;
@@ -254,48 +258,65 @@ class Orders extends Base
      */
     public function exportParse($list, $header = array())
     {
-        if (empty($list)) {
-            return '';
-        }
-
         $keys = array_keys($header);
         $html = "\xEF\xBB\xBF";
         foreach ($header as $li) {
             $html .= $li . "\t ,";
         }
         $html .= "\n";
+        // 无数据时也保留表头，避免用户下载到 0 字节文件无法判断是空数据还是导出失败
+        if (empty($list)) {
+            return $html;
+        }
+
         $count = count($list);
-        $pagesize = ceil($count / 5000);
-        for ($j = 1; $j <= $pagesize; $j++) {
-            $list = array_slice($list, ($j - 1) * 5000, 5000);
-
-            if (!empty($list)) {
-                $size = ceil(count($list) / 500);
-                for ($i = 0; $i < $size; $i++) {
-                    $buffer = array_slice($list, $i * 500, 500);
-
-                    $column_data = array();
-                    foreach ($buffer as &$row) {
-                        if ($row)
-                            if ($row['paid'] == 1) {
-                                $row['paid_time'] = date('Y-m-d H:i:s', $row['paid_time']);
-                            }
-                        $row['paid'] = $this->_paid[$row['paid']];
-                        $row['paid_fee'] = '￥' . sprintf("%.2f", $row['paid_fee'] / 100);
-                        $row['create_time'] = date('Y-m-d H:i:s', $row['create_time']);
-                        $row['products'] = json_decode($row['products'], true);
-                        $row['products_title'] = $row['products']['title'];
-                        foreach ($keys as $key) {
-                            $data[] = $this->escapeExportCell($row[$key] ?? '');
-                        }
-                        $column_data[] = implode("\t ,", $data) . "\t ,";
-                        unset($data);
+        for ($offset = 0; $offset < $count; $offset += 5000) {
+            // 不能覆盖 $list，否则第二页会从已截断的数据里继续切片导致丢行
+            $pageList = array_slice($list, $offset, 5000);
+            $size = (int)ceil(count($pageList) / 500);
+            for ($i = 0; $i < $size; $i++) {
+                $buffer = array_slice($pageList, $i * 500, 500);
+                $column_data = array();
+                foreach ($buffer as &$row) {
+                    if (empty($row)) {
+                        continue;
                     }
-                    unset($row);
-                    $html .= implode("\n", $column_data) . "\n";
+                    $paid = intval($row['paid'] ?? 0);
+                    if ($paid === 1 && !empty($row['paid_time'])) {
+                        $row['paid_time'] = date('Y-m-d H:i:s', intval($row['paid_time']));
+                    } elseif ($paid === 1) {
+                        $row['paid_time'] = '';
+                    } else {
+                        // 未支付订单不输出 1970-01-01
+                        $row['paid_time'] = '';
+                    }
+                    $row['paid'] = $this->_paid[$paid] ?? '';
+                    // 积分订单的 paid_fee 是积分数量，不能按人民币分除以 100
+                    $isScoreOrder = (string)($row['pay_channel'] ?? '') === 'score'
+                        || (string)($row['channel'] ?? '') === 'score';
+                    if ($isScoreOrder) {
+                        $row['paid_fee'] = intval($row['paid_fee'] ?? 0) . ' 积分';
+                    } else {
+                        $row['paid_fee'] = '￥' . sprintf("%.2f", intval($row['paid_fee'] ?? 0) / 100);
+                    }
+                    $row['create_time'] = !empty($row['create_time'])
+                        ? date('Y-m-d H:i:s', intval($row['create_time']))
+                        : '';
+                    $row['products'] = is_array($row['products'] ?? null)
+                        ? $row['products']
+                        : (json_decode((string)($row['products'] ?? ''), true) ?: []);
+                    $row['products_title'] = (string)($row['products']['title'] ?? '');
+                    foreach ($keys as $key) {
+                        $data[] = $this->escapeExportCell($row[$key] ?? '');
+                    }
+                    $column_data[] = implode("\t ,", $data) . "\t ,";
+                    unset($data);
                 }
+                unset($row);
+                $html .= implode("\n", $column_data) . "\n";
             }
         }
+
         return $html;
     }
 
