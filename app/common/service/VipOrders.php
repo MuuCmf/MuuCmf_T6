@@ -39,13 +39,6 @@ class VipOrders extends OrdersLogic
         //获取商品信息
         //VIP卡项
         $product_data = (new VipCardModel)->getDataById($order_info_id);
-        $type = $order_info_type;
-        $type_str = 'Vip卡';
-        $cycle = $params['cycle'];
-        //单价
-        $price = intval($product_data[$cycle . '_price']);
-        //计算应付金额
-        $paid_fee = intval($product_data[$cycle . '_price']); //实际支付金额
 
         if (!$product_data) {
             throw new Exception('数据不存在');
@@ -54,6 +47,25 @@ class VipOrders extends OrdersLogic
         //判断内容是否上架
         if ($product_data['status'] != 1) {
             throw new Exception('内容已下架或删除');
+        }
+
+        // 购买周期白名单（与用户中心保持一致）：避免非法键取不到价格，
+        // 生成 0 元订单或有效期为空（$time 未赋值）的脏单
+        $cycle = (string)($params['cycle'] ?? '');
+        $allow_cycles = ['month', 'quarter', 'year', 'year_two', 'year_three', 'year_five', 'forever'];
+        if (!in_array($cycle, $allow_cycles, true)) {
+            throw new Exception('购买周期不合法');
+        }
+
+        $type = $order_info_type;
+        $type_str = 'Vip卡';
+        //单价
+        $price = intval($product_data[$cycle . '_price']);
+        //计算应付金额
+        $paid_fee = $price; //实际支付金额
+        // 未配置该周期价格时不允许下单，避免 0 元订单
+        if ($price <= 0) {
+            throw new Exception('该购买周期暂未开售');
         }
 
         //组装写入订单表数据
@@ -79,9 +91,10 @@ class VipOrders extends OrdersLogic
         $paid_time = 0;
 
         //有效期
-        // 查询会员状态
+        // 查询会员状态：同一卡项 + 同一用户即为同一份会员，不再按 app 过滤。
+        // 后台人工开通与线上购买历史写入的 app 口径不同（svip / 卡项的 app 串），
+        // 带 app 条件会查不到已有会员，导致续费不叠加、重复开卡。
         $vip_data = (new VipModel)->where([
-            ['app', '=', $product_data['app']],
             ['shopid', '=', $shopid],
             ['uid', '=', $uid],
             ['card_id', '=', $product_data['id']],
@@ -90,8 +103,12 @@ class VipOrders extends OrdersLogic
 
         //未过期会员处理
         if (!empty($vip_data)) {
+            // 永久会员：任何续费都保持永久，不能按「已过期」从当前时间重新计算
+            if (intval($vip_data['end_time']) === 0) {
+                $time = 0;
+            }
             // 未过期会员续费
-            if ($vip_data['end_time'] > time()) {
+            elseif ($vip_data['end_time'] > time()) {
                 switch ($cycle) {
                     case 'month':
                         $time = strtotime('+1 month', $vip_data['end_time']);
@@ -123,9 +140,6 @@ class VipOrders extends OrdersLogic
                         break;
                     case 'quarter':
                         $time = strtotime('+3 month');
-                        break;
-                    case 'year':
-                        $time = strtotime('+1 year');
                         break;
                     case 'year':
                         $time = strtotime('+1 year');
@@ -214,10 +228,13 @@ class VipOrders extends OrdersLogic
             'id' => $order_info['id'],
             'paid' => 1,
             'paid_time' => time(),
-            'status' => 5
+            // 卡项订单终态统一为 4：线上支付与后台手工「标记已支付」必须同口径。
+            // 后台管理端订单页「已付款」页签筛的就是 status=4，写 5 会让线上真实付款的
+            // 订单只出现在「已完成」里，运营据此判断「没人付款」。
+            'status' => 4
         ];
         // 订单置为已支付与会员开通必须同事务：卡项被删/分佣异常时整体回滚，
-        // 避免「已付款、status=5、会员未开通」，而支付回调又因 paid=1 不再补执行
+        // 避免「已付款、status=4、会员未开通」，而支付回调又因 paid=1 不再补执行
         Db::startTrans();
         try {
             $this->OrdersModel->edit($data);
@@ -241,9 +258,12 @@ class VipOrders extends OrdersLogic
         $shopid = $order_info['shopid'];
         $info_id = $order_info['order_info_id'];
         $orderNo = (string)($order_info['order_no'] ?? '');
-        // 按订单号幂等：历史脏单补发或回调重入时，已发放过权益的订单不得再次延长有效期
+        // 按订单号幂等：历史脏单补发或回调重入时，已发放过权益的订单不得再次延长有效期。
+        // 加 FOR UPDATE 行锁：网关重复通知与后台补发同时命中时串行化“是否已发放”的判断，
+        // 避免两个事务都判成未发放、各自顺延一次有效期（muucmf_vip 无 order_no 唯一索引可兜底）。
+        // 调用方已在事务内（paySuccess），锁随事务释放；事务外调用时退化为普通读，不额外加锁。
         if ($orderNo !== '') {
-            $issued = (new VipModel)->where('order_no', $orderNo)->find();
+            $issued = (new VipModel)->where('order_no', $orderNo)->lock(true)->find();
             if (!empty($issued)) {
                 return $order_info;
             }
@@ -251,15 +271,17 @@ class VipOrders extends OrdersLogic
         // 获取卡项数据
         $vip_card_data = (new VipCardModel)->where('id', $info_id)->find();
         if (empty($vip_card_data)) {
-            throw new Exception('会员卡项不存在或已删除，无法开通会员');
+            // 卡项已被物理删除：不能抛出异常回滚「已支付」，否则支付回调永远失败、
+            // 订单永远停在待付款而钱已到账。此处保留已支付结果并落错误日志，交由运营补卡或退款。
+            Log::error('[svip] 会员卡项不存在，订单已支付但无法开通会员 order_no=' . $orderNo . ' card_id=' . $info_id);
+            return $order_info;
         }
         $vip_card_data = $vip_card_data->toArray();
         $app = $vip_card_data['app'];
         $uid = $order_info['uid'];
 
-        // 获取会员数据
+        // 获取会员数据：同一卡项 + 同一用户即为同一份会员，同样不按 app 过滤
         $vip_data = (new VipModel)->where([
-            ['app', '=', $app],
             ['shopid', '=', $shopid],
             ['uid', '=', $uid],
             ['card_id', '=', $vip_card_data['id']],
@@ -273,17 +295,26 @@ class VipOrders extends OrdersLogic
         }else{
             $vip_data_id = 0;
         }
-        //订单内有效期：补发历史脏单时不得用旧订单快照缩短当前已有的更长有效期
+        //订单内有效期：永久(0) 即为最大值，任何情况下都不能被更短的日期覆盖；
+        //补发历史脏单时也不得缩短当前已有的更长有效期
         $end_time = intval($order_info['end_time'] ?? 0);
         $currentEndTime = !empty($vip_data) ? intval($vip_data['end_time']) : 0;
-        if ($currentEndTime > 0 && ($end_time === 0 || $currentEndTime > $end_time)) {
+        if ($end_time === 0) {
+            // 本次发放即为永久，保持永久
+        } elseif (!empty($vip_data) && $currentEndTime === 0) {
+            // 当前已是永久会员，不得降级为限期
+            $end_time = 0;
+        } elseif ($currentEndTime > $end_time) {
             $end_time = $currentEndTime;
         }
         //初始化更新数据
         $vip_edit_data = [
             'id' => $vip_data_id,
             'shopid' => $shopid,
-            'app' => $app,
+            // 会员归属统一记 svip：会员是用户级资产，不能跟着卡项的 app 串漂移
+            // （卡项 app 可能是 "minishop,activity" 这类多应用逗号串）。
+            // 各应用后台的会员列表/编辑按「卡项是否属于本应用」判断归属，不读这个字段。
+            'app' => 'svip',
             'uid' => $uid,
             'card_id' => $info_id,
             'order_no' => $order_info['order_no'],
@@ -327,5 +358,40 @@ class VipOrders extends OrdersLogic
         }
 
         return $order_info;
+    }
+
+    /**
+     * 按订单号回收会员权益（退款等逆向场景使用，可重复调用）
+     *
+     * 口径：卡项订单一旦退款必须同时收回权益，否则「钱退了、会员还在」是直接资损。
+     * 当前 svip 未接入售后策略、后台也没有退款入口，本方法作为可复用能力预置：
+     * 后续开放退款通道时，在退款事务内调用即可；运营线下手工退款后也可用它收口。
+     *
+     * @param string $orderNo 订单号（为空直接返回，避免误回收全表）
+     * @param string $remark  回收原因，写入日志便于追溯
+     * @return int 实际回收的会员记录数
+     */
+    public function revokeByOrderNo(string $orderNo, string $remark = ''): int
+    {
+        $orderNo = trim($orderNo);
+        if ($orderNo === '') {
+            return 0;
+        }
+        // 幂等：只处理仍在生效的会员记录（status=1），重复调用不会反复写库；
+        // 置 -1 与后台「删除会员」一致，getVipByCardId 只认 status=1，权益立即失效
+        $affected = (new VipModel)
+            ->where('order_no', $orderNo)
+            ->where('status', 1)
+            ->update(['status' => -1]);
+        $affected = intval($affected);
+        if ($affected > 0) {
+            Log::warning(
+                '[svip] 会员权益已按订单号回收 order_no=' . $orderNo
+                . '，回收条数=' . $affected
+                . '，原因=' . ($remark !== '' ? $remark : '退款回收')
+            );
+        }
+
+        return $affected;
     }
 }

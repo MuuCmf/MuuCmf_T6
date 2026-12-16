@@ -31,14 +31,15 @@ class VipCard extends Base
 
         //转为json数据
         $config = json_encode($config);
-        //价格
-        $month_price = empty($data['month_price']) ? 0 : intval($data['month_price'] * 100);
-        $quarter_price = empty($data['quarter_price']) ? 0 : intval($data['quarter_price'] * 100);
-        $year_price = empty($data['year_price']) ? 0 : intval($data['year_price'] * 100);
-        $year_two_price = empty($data['year_two_price']) ? 0 : intval($data['year_two_price'] * 100);
-        $year_three_price = empty($data['year_three_price']) ? 0 : intval($data['year_three_price'] * 100);
-        $year_five_price = empty($data['year_five_price']) ? 0 : intval($data['year_five_price'] * 100);
-        $forever_price = empty($data['forever_price']) ? 0 : intval($data['forever_price'] * 100);
+        //价格：表单单位是「元」，库里存「分」。必须 round 后再取整，
+        //直接 intval(19.99*100) 会截断成 1998，导致保存后价格自动少 1 分
+        $month_price = empty($data['month_price']) ? 0 : intval(round(floatval($data['month_price']) * 100));
+        $quarter_price = empty($data['quarter_price']) ? 0 : intval(round(floatval($data['quarter_price']) * 100));
+        $year_price = empty($data['year_price']) ? 0 : intval(round(floatval($data['year_price']) * 100));
+        $year_two_price = empty($data['year_two_price']) ? 0 : intval(round(floatval($data['year_two_price']) * 100));
+        $year_three_price = empty($data['year_three_price']) ? 0 : intval(round(floatval($data['year_three_price']) * 100));
+        $year_five_price = empty($data['year_five_price']) ? 0 : intval(round(floatval($data['year_five_price']) * 100));
+        $forever_price = empty($data['forever_price']) ? 0 : intval(round(floatval($data['forever_price']) * 100));
         //权益描述
         $content = '';
         if (!empty($data['content'])) $content = $data['content'];
@@ -57,6 +58,16 @@ class VipCard extends Base
             $apps = implode(',', $data['app_name']);
         }
 
+        //折扣：discount_free 是旧表单的「免费赠送」字段，传了就以它为准。
+        //原实现把这个判断放在重建数组之后（此时 $data 已被覆盖），永远不成立，等于死代码。
+        $discount = $data['discount'] ?? '';
+        if (isset($data['discount_free']) && $data['discount_free'] !== '') {
+            $discount = $data['discount_free'];
+        }
+        //统一成数值：空值按「未配置折扣 = 原价」入库。折扣 0 是合法的「免费赠送」，
+        //空串/null 直接入库会让商品详情的会员价计算在 PHP 8 下抛 TypeError
+        $discount = ($discount === '' || $discount === null) ? 10 : floatval($discount);
+
         //组装数据
         $data = [
             'id' => intval($data['id']),
@@ -74,14 +85,11 @@ class VipCard extends Base
             'forever_price' => $forever_price,
             'category_ids' => $category_ids,
             'content' => $content,
-            'discount' => $data['discount'],
+            'discount' => $discount,
             'config' => $config,
             'status' => intval($data['status']),
             'sort' => intval($data['sort']),
         ];
-        if (isset($data['discount_free'])) {
-            $data['discount'] = $data['discount_free'];
-        }
 
         //返回处理后数据
         return $data;
@@ -117,10 +125,13 @@ class VipCard extends Base
             $data['forever_price'] = sprintf("%.2f", floatval($data['forever_price'] / 100));
         }
 
-        if ($data['discount'] == 0) {
+        // 折扣：空值（历史数据未配置）按原价 10 折展示，避免出现「折」这种空文案
+        $discount = ($data['discount'] === '' || $data['discount'] === null) ? 10 : floatval($data['discount']);
+        $data['discount'] = $discount;
+        if ($discount == 0) {
             $data['discount_str'] = '免费';
         } else {
-            $data['discount_str'] = $data['discount'] . '折';
+            $data['discount_str'] = $discount . '折';
         }
 
         $data = $this->setStatusAttr($data, $this->_status);
@@ -193,6 +204,19 @@ class VipCard extends Base
         }
 
         $data['multi_app_category_ids'] = json_decode($data['category_ids'], true);
+        // 老数据（category_ids 是 "1,2,3" 这种非 JSON 串）要还原成多应用结构，
+        // 否则后台抽屉读不到勾选项、又强制「每个应用至少选一个分类」，无法保存
+        if (!is_array($data['multi_app_category_ids']) && !empty($data['category_ids']) && !empty($data['app']) && count($data['app_arr']) === 1) {
+            $legacy_ids = array_values(array_filter(explode(',', (string)$data['category_ids']), function ($v) {
+                return $v !== '';
+            }));
+            if (!empty($legacy_ids)) {
+                $data['multi_app_category_ids'] = [[
+                    'app_name' => reset($data['app_arr']),
+                    'category_ids' => $legacy_ids,
+                ]];
+            }
+        }
         $data['multi_app_category_ids_json'] = $data['category_ids'];
 
         return $data;

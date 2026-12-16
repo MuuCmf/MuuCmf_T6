@@ -8,6 +8,26 @@ class Orders extends Base
     protected $autoWriteTimestamp = true;
 
     /**
+     * 新增/更新订单：卡项订单强制归属 svip
+     *
+     * 卡项（vipcard）订单可能在任意应用模块内产生：用户在各应用的商品页开会员，
+     * 或运营在各应用后台代客开单。若沿用「当前应用」写 app，同一类订单会散落在
+     * 各应用的订单列表里（各应用列表都是按 app = 当前应用 过滤），退款、补发、
+     * 统计口径全不一致。统一写 svip，由 SVIP 订单页集中管理。
+     *
+     * @param array $data
+     * @return int|string|false
+     */
+    public function edit($data)
+    {
+        if (isset($data['order_info_type']) && (string)$data['order_info_type'] === 'vipcard') {
+            $data['app'] = 'svip';
+        }
+
+        return parent::edit($data);
+    }
+
+    /**
      * Gets the data by order no.
      *
      * @param      <type>  $order_no  The order no
@@ -334,29 +354,78 @@ class Orders extends Base
     }
 
     /**
+     * 图表统计的公共条件
+     */
+    private function totalMap($shopid, $app, $order_info_type)
+    {
+        $map = [];
+        $map[] = ['paid', '=', 1];
+        $map[] = ['shopid', '=', $shopid];
+        if (!empty($app)) {
+            $map[] = ['app', '=', $app];
+        }
+        if (!empty($order_info_type)) {
+            $map[] = ['order_info_type', '=', $order_info_type];
+        }
+
+        return $map;
+    }
+
+    /**
+     * 按时间槽聚合已支付订单量：一条 GROUP BY 取代逐槽 count()
+     *
+     * 原实现按小时/天/月逐个 count()，控制台首屏累计要发 74 次 COUNT 查询；
+     * 这里改为一次聚合，槽位表达式由调用方给出，结果别名固定为 slot。
+     *
+     * @param array  $map       基础条件
+     * @param string $slot_expr 槽位表达式，取值为从 0 开始的下标
+     * @param int    $from      区间起（含）
+     * @param int    $to        区间止（不含）
+     * @return array 下标 => 数量
+     */
+    private function countBySlot(array $map, $slot_expr, $from, $to)
+    {
+        if ($to <= $from) {
+            return [];
+        }
+        $rows = $this->where($map)
+            ->whereRaw('paid_time >= :slot_from AND paid_time < :slot_to', [
+                'slot_from' => intval($from),
+                'slot_to' => intval($to),
+            ])
+            ->fieldRaw($slot_expr . ' AS slot')
+            ->fieldRaw('COUNT(*) AS c')
+            ->group('slot')
+            ->select();
+
+        $result = [];
+        foreach ($rows as $row) {
+            $row = is_object($row) && method_exists($row, 'toArray') ? $row->toArray() : (array)$row;
+            $result[intval($row['slot'] ?? 0)] = intval($row['c'] ?? 0);
+        }
+
+        return $result;
+    }
+
+    /**
      * chart需要的今日24小时订单数据量结构
      */
     public function todayTotalJson($shopid = 0, $app = '', $order_info_type = '')
     {
-        //今日订单数量
+        //今日订单数量（一条聚合查询出 24 个时段）
         list($start, $end) = dayTime();
-        $today_total = [];
+        $start = intval($start);
+        $counts = $this->countBySlot(
+            $this->totalMap($shopid, $app, $order_info_type),
+            'FLOOR((paid_time - ' . $start . ') / 3600)',
+            $start,
+            intval($end) + 1
+        );
+
+        $today_total = ['time' => [], 'count' => []];
         for ($i = 0; $i < 24; $i++) {
-            $date_start = $start + (3600 * $i);
-            $date_end = $start + (3600 * ($i + 1));
             $today_total['time'][$i] = ($i) . ':00-' . ($i + 1) . ':00';
-            $map = [];
-            $map[] = ['paid_time', 'between', [$date_start, $date_end]];
-            $map[] = ['paid', '=', 1];
-            $map[] = ['shopid', '=', $shopid];
-            if (!empty($app)) {
-                $map[] = ['app', '=', $app];
-            }
-            if (!empty($order_info_type)) {
-                $map[] = ['order_info_type', '=', $order_info_type];
-            }
-            $count = $this->where($map)->count();
-            $today_total['count'][$i] = $count;
+            $today_total['count'][$i] = $counts[$i] ?? 0;
         }
         $today_total = json_encode($today_total); //今日24小时数据
 
@@ -368,30 +437,19 @@ class Orders extends Base
      */
     public function weekTotalJson($shopid = 0, $app = '', $order_info_type = '')
     {
-        //本周
-        $start = strtotime("this week monday");
-        $week_total = [];
+        //本周（一条聚合查询出 7 天）
+        $start = intval(strtotime("this week monday"));
+        $counts = $this->countBySlot(
+            $this->totalMap($shopid, $app, $order_info_type),
+            'FLOOR((paid_time - ' . $start . ') / 86400)',
+            $start,
+            $start + 7 * 86400
+        );
+
+        $week_total = ['time' => [], 'count' => []];
         for ($i = 0; $i < 7; $i++) {
-            if($i == 0){
-                $date_start = $start;
-                $date_end = $start + 86400;
-            }else{
-                $date_start = $start + 86400 * $i;
-                $date_end = $start + 86400 * ($i + 1);
-            }
             $week_total['time'][$i] = '周' . ($i + 1);
-            $map = [];
-            $map[] = ['paid_time', 'between', [$date_start, $date_end]];
-            $map[] = ['paid', '=', 1];
-            $map[] = ['shopid', '=', $shopid];
-            if (!empty($app)) {
-                $map[] = ['app', '=', $app];
-            }
-            if (!empty($order_info_type)) {
-                $map[] = ['order_info_type', '=', $order_info_type];
-            }
-            $count = $this->where($map)->count();
-            $week_total['count'][$i] = $count;
+            $week_total['count'][$i] = $counts[$i] ?? 0;
         }
         $week_total = json_encode($week_total); //本周每日数据
 
@@ -403,24 +461,21 @@ class Orders extends Base
      */
     public function monthTotalJson($shopid = 0, $app = '', $order_info_type = '')
     {
+        //本月（一条聚合查询出当月天数；monthTime 返回的是本月 1 日与最后一日 0 点）
         list($start, $end) = monthTime();
-        $month_total = [];
-        for ($i = 0; $i < ($end + 1 - $start) / 86400; $i++) {
-            $date_start = $start + 86400 * $i;
-            $date_end = $start + 86400 * ($i + 1);
+        $start = intval($start);
+        $days = max(1, intval(round(($end + 1 - $start) / 86400)));
+        $counts = $this->countBySlot(
+            $this->totalMap($shopid, $app, $order_info_type),
+            'FLOOR((paid_time - ' . $start . ') / 86400)',
+            $start,
+            $start + $days * 86400
+        );
+
+        $month_total = ['time' => [], 'count' => []];
+        for ($i = 0; $i < $days; $i++) {
             $month_total['time'][$i] = ($i + 1) . '日';
-            $map = [];
-            $map[] = ['paid_time', 'between', [$date_start, $date_end]];
-            $map[] = ['paid', '=', 1];
-            $map[] = ['shopid', '=', $shopid];
-            if (!empty($app)) {
-                $map[] = ['app', '=', $app];
-            }
-            if (!empty($order_info_type)) {
-                $map[] = ['order_info_type', '=', $order_info_type];
-            }
-            $count = $this->where($map)->count();
-            $month_total['count'][$i] = $count;
+            $month_total['count'][$i] = $counts[$i] ?? 0;
         }
         $month_total = json_encode($month_total); //本月每日数据
 
@@ -432,24 +487,21 @@ class Orders extends Base
      */
     public function yearTotalJson($shopid = 0, $app = '', $order_info_type = '')
     {
-        $year = date('Y', time());
-        $year_total = [];
+        //本年（一条聚合查询出 12 个月）
+        $year = intval(date('Y'));
+        $start = intval(strtotime($year . '-01-01'));
+        $to = intval(strtotime(($year + 1) . '-01-01'));
+        $counts = $this->countBySlot(
+            $this->totalMap($shopid, $app, $order_info_type),
+            'MONTH(FROM_UNIXTIME(paid_time)) - 1',
+            $start,
+            $to
+        );
+
+        $year_total = ['time' => [], 'count' => []];
         for ($i = 0; $i < 12; $i++) {
-            $date_start = strtotime($year . '-' . intval($i + 1) . " first day of");
-            $date_end = strtotime($year . '-' . intval($i + 1) . " last day of") + 86400;
             $year_total['time'][$i] = ($i + 1) . '月';
-            $map = [];
-            $map[] = ['paid_time', 'between', [$date_start, $date_end]];
-            $map[] = ['paid', '=', 1];
-            $map[] = ['shopid', '=', $shopid];
-            if (!empty($app)) {
-                $map[] = ['app', '=', $app];
-            }
-            if (!empty($order_info_type)) {
-                $map[] = ['order_info_type', '=', $order_info_type];
-            }
-            $count = $this->where($map)->count();
-            $year_total['count'][$i] = $count;
+            $year_total['count'][$i] = $counts[$i] ?? 0;
         }
         $year_total = json_encode($year_total); //本年每月数据
 

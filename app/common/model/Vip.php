@@ -20,7 +20,11 @@ class Vip extends Base
             'zero' => 0
         ];
 
-        $res = $this->whereRaw($raw, $raw_arr)->find();
+        // 同一卡项可能存在历史重复记录（人工开通与线上购买口径不一致时产生），
+        // 优先取有效期最长的：永久(0) > 较晚的到期时间，避免展示旧到期时间
+        $res = $this->whereRaw($raw, $raw_arr)
+            ->orderRaw('CASE WHEN `end_time` = 0 THEN 1 ELSE 0 END DESC, `end_time` DESC')
+            ->find();
         if ($res) {
             return $res;
         }

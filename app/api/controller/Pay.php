@@ -308,6 +308,10 @@ class Pay extends Api
             if (!$refund_order || $refund_order['uid'] != $uid) {
                 return $this->error('无权操作该订单');
             }
+            // 卡项（会员卡）订单属于虚拟商品，付款即发放会员权益，交付后不支持退款
+            if ((string)($refund_order['order_info_type'] ?? '') === 'vipcard') {
+                return $this->error('会员卡属于虚拟商品，交付后不支持退款');
+            }
             // 应用商店订单为授权类虚拟商品，用户不允许申请退款（如需退款请由后台人工处理）
             if ((string)$refund_order['app'] === 'appstore') {
                 return $this->error('应用商店订单不支持申请退款');

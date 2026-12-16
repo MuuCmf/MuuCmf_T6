@@ -30,6 +30,22 @@ class RefundCenter
     }
 
     /**
+     * 是否为卡项（会员卡）订单
+     *
+     * 口径：卡项属于虚拟商品，付款即发放、交付后无法退回，因此统一禁止退款。
+     * 需要终止服务时走会员管理（禁用/删除会员），不走售后打款。
+     */
+    private static function isVipCardOrder(array $order): bool
+    {
+        return (string)($order['order_info_type'] ?? '') === 'vipcard';
+    }
+
+    /**
+     * 卡项订单退款拦截文案
+     */
+    private const VIP_CARD_REFUND_DENIED = '会员卡属于虚拟商品，交付后不支持退款';
+
+    /**
      * 执行退款（后台手动退款统一入口）
      * @param array $order 订单数据
      * @param array $refund 退款参数：refund_to / refund_fee / remark / source
@@ -38,6 +54,9 @@ class RefundCenter
      */
     public static function execute(array $order, array $refund): array
     {
+        if (self::isVipCardOrder($order)) {
+            throw new \Exception(self::VIP_CARD_REFUND_DENIED);
+        }
         $app = (string)($refund['app'] ?? ($order['app'] ?? ''));
         if (!self::supports($app)) {
             throw new \Exception('该应用暂未接入售后流程');
@@ -57,6 +76,11 @@ class RefundCenter
      */
     public static function autoRefund(array $order, array $opts = []): bool
     {
+        // 卡项订单属于虚拟商品，交付即生效：不自动退款，也不转人工，直接跳过
+        if (self::isVipCardOrder($order)) {
+            Log::warning('[售后自动退款] 卡项订单属于虚拟商品，跳过退款，order_no=' . (string)($order['order_no'] ?? ''));
+            return false;
+        }
         $app = (string)($opts['app'] ?? ($order['app'] ?? ''));
         if (!self::supports($app)) {
             Log::warning('[售后自动退款] 该应用未接入售后策略，跳过，app=' . $app . '，order_no=' . (string)($order['order_no'] ?? ''));
@@ -192,6 +216,10 @@ class RefundCenter
         // 但那条链路走 autoRefund / enqueueManual，不经过 apply。
         if (intval($fresh['status'] ?? 0) === -1) {
             throw new \Exception('该订单已删除，无法申请退款');
+        }
+        // 卡项订单为虚拟商品，任何应用、任何入口都不接受退款申请
+        if (self::isVipCardOrder($fresh)) {
+            throw new \Exception(self::VIP_CARD_REFUND_DENIED);
         }
         $orderRefundFlag = intval($fresh['refund'] ?? 0);
         // 本地生活部分退款：历史数据完成后仍保留 refund=4 且 paid=1/refund_status=1，
@@ -527,6 +555,10 @@ class RefundCenter
         $current = intval($fresh['refund'] ?? 0);
         if ($current === 4) {
             throw new \Exception('该订单已完成退款');
+        }
+        // 卡项订单为虚拟商品，不允许新建人工退款单（历史单据仍可由后台拒绝/关闭）
+        if (self::isVipCardOrder($fresh)) {
+            throw new \Exception(self::VIP_CARD_REFUND_DENIED);
         }
 
         $app = (string)($fresh['app'] ?? '');
