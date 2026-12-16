@@ -15,8 +15,8 @@ use think\facade\Db;
  * 设计要点：
  *   - 静态落盘：产物为 public 下的普通文件，由 Web 服务器直接命中，不占用动态路由；
  *   - 自动发现：按 muucmf_module.is_setup=1 遍历已安装应用，应用实现约定类即自动被收录；
- *   - 域名兜底：HTTP 上下文取 request()->domain()，CLI/定时任务下依次取
- *     config('system.WEB_SITE_URL') 与数据库 muucmf_config.WEB_SITE_URL，取不到则拒绝生成；
+ *   - 域名解析：优先系统配置 WEB_SITE_URL（CLI/定时任务下读数据库），最后才回落到
+ *     request()->domain()；localhost/127.0.0.1 等本机地址一律视为无效，取不到则拒绝生成；
  *   - 超限拆分：单文件超过 file_limit 时拆分为 sitemap-{分组}.xml，主文件写 sitemapindex。
  *
  * @package app\common\service
@@ -60,7 +60,7 @@ class Sitemap
     {
         $siteUrl = $this->siteUrl();
         if ($siteUrl === '') {
-            return $this->result(false, '未配置站点域名：请在后端「系统配置」中设置 WEB_SITE_URL（需含 http:// 或 https://），或在 HTTP 请求下触发生成', 0, [], []);
+            return $this->result(false, '未配置可用的站点域名：请在后台「系统配置」中把 WEB_SITE_URL 设置为带 http:// 或 https:// 的公网域名（不能是 localhost、127.0.0.1 等本机地址），定时任务下必须配置该项', 0, [], []);
         }
 
         $groups = [];
@@ -255,7 +255,11 @@ class Sitemap
     }
 
     /**
-     * 站点域名：HTTP 取请求域名，CLI/定时任务取系统配置，均无则返回空串
+     * 站点域名：优先系统配置，CLI/定时任务读库兜底，最后才用请求域名，均无则返回空串
+     *
+     * 配置优先于请求域名：否则管理员从 localhost（或内网/代理地址）打开后台点一次
+     * 「重新生成」，就会把本机地址写进 sitemap 与 robots.txt，而定时任务同一天可能
+     * 又用配置域名覆盖，产物在两种域名之间反复跳变。
      */
     protected function siteUrl(): string
     {
@@ -264,10 +268,7 @@ class Sitemap
         }
         $this->siteUrlResolved = true;
 
-        $url = $this->normalizeSiteUrl((string)request()->domain());
-        if ($url === '') {
-            $url = $this->normalizeSiteUrl((string)config('system.WEB_SITE_URL'));
-        }
+        $url = $this->normalizeSiteUrl((string)config('system.WEB_SITE_URL'));
         if ($url === '') {
             // CLI/定时任务下不执行 HTTP 中间件，config('system') 为空，直接读库兜底
             try {
@@ -275,6 +276,10 @@ class Sitemap
             } catch (\Throwable $e) {
                 $url = '';
             }
+        }
+        if ($url === '') {
+            // 仅在配置缺失时回落到当前请求域名；本机/回环地址已在归一化时被拒绝
+            $url = $this->normalizeSiteUrl((string)request()->domain());
         }
 
         $this->siteUrl = $url;
@@ -284,30 +289,70 @@ class Sitemap
     /**
      * 站点域名归一化
      *
-     * 仅接受「scheme://host[:port]」或「host[:port]（含点或为 localhost）」两种形式，
+     * 仅接受「scheme://host[:port]」或「host[:port]（含点）」两种形式，
      * 其余一律视为无效：CLI 下 request()->domain() 会返回 'http:' 这类残缺值，
      * 若只判断非空会把 'https://http:' 写进 sitemap。
+     * localhost、127.0.0.0/8、::1 等本机地址对搜索引擎无意义，同样判为无效。
      *
      * @param string $url 待归一化的域名
      * @return string 归一化后的域名（含协议、无结尾斜杠），无效返回空串
      */
     protected function normalizeSiteUrl(string $url): string
     {
-        $url = trim($url);
+        // 后台常见写法带结尾斜杠（如 https://www.example.com/），先去斜杠再校验
+        $url = rtrim(trim($url), '/');
         if ($url === '') {
             return '';
         }
 
         $host = '(?:(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost)';
 
-        if (preg_match('#^' . $host . '(?::\d{1,5})?$#i', $url)) {
+        if (preg_match('#^(' . $host . ')(?::\d{1,5})?$#i', $url, $m)) {
+            if ($this->isLocalHost($m[1])) {
+                return '';
+            }
             return 'https://' . $url;
         }
         if (preg_match('#^(https?)://(' . $host . ')(:\d{1,5})?$#i', $url, $m)) {
+            if ($this->isLocalHost($m[2])) {
+                return '';
+            }
             return strtolower($m[1]) . '://' . strtolower($m[2]) . ($m[3] ?? '');
         }
 
         return '';
+    }
+
+    /**
+     * 是否为本机/回环地址（sitemap 中无意义，必须拒绝）
+     *
+     * 只拦 localhost、127.0.0.0/8、::1、0.0.0.0，内网/局域网地址仍放行：
+     * 部分站点本身就部署在内网并靠内网爬虫采集，全部拦掉属于超范围改动。
+     *
+     * @param string $host 主机名（可含端口）
+     * @return bool true=本机/回环地址
+     */
+    protected function isLocalHost(string $host): bool
+    {
+        $host = strtolower(trim($host, '[]'));
+        if (preg_match('/:\d+$/', $host)) {
+            $host = substr($host, 0, (int)strrpos($host, ':'));
+        }
+
+        if ($host === 'localhost' || substr($host, -10) === '.localhost') {
+            return true;
+        }
+
+        // 非 IP（普通域名）不在此处判定
+        if (filter_var($host, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+
+        if (in_array($host, ['::1', '::', '0.0.0.0'], true)) {
+            return true;
+        }
+
+        return strpos($host, '127.') === 0;
     }
 
     /**
