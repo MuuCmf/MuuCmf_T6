@@ -53,6 +53,16 @@ INSERT INTO `muucmf_extend_config` (`id`, `name`, `type`, `title`, `group`, `ext
 
 UPDATE `muucmf_extend_config` SET `remark` = '平台证书模式下需填写' WHERE `muucmf_extend_config`.`id` = 51;
 
+-- APP 端微信支付必须使用开放平台移动应用 AppID，不能复用公众号 AppID
+INSERT INTO `muucmf_extend_config`
+  (`name`, `type`, `title`, `group`, `extra`, `remark`, `create_time`, `update_time`, `status`, `value`, `sort`)
+SELECT
+  'WX_APP_APPID', 'string', '微信开放平台移动应用AppID', 'weixinpay', '',
+  'APP端微信支付使用，需与微信支付商户号绑定；不配置则APP无法发起微信支付',
+  UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), 1, '', 11
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `muucmf_extend_config` WHERE `name` = 'WX_APP_APPID');
+
 INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
 ('30DC271B-AFF8-467F-5A1D-B54B7D0C52A3', 'MuuAgent', '167253B8-B360-E5C8-3F94-F0502E971DAF', 10, 'admin/extend/muuagent', 0, 0, 'MuuAgent配置项', '第三方扩展', 0, 'microchip', 'admin');
 

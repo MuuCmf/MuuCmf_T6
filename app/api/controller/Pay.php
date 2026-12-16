@@ -13,6 +13,7 @@ use app\common\model\MemberSync;
 use app\common\model\Orders as OrdersModel;
 use app\common\facade\bytedance\MiniProgram as DouyinMiniProgramServer;
 use app\common\facade\baidu\MiniProgram as BaiduMiniProgramServer;
+use app\common\service\channel\PayChannel;
 use app\common\service\aftersale\RefundCenter;
 use app\common\service\message\ChannelConfigProvider;
 use app\common\service\message\MessageCenter;
@@ -64,21 +65,31 @@ class Pay extends Api
                 if (intval($order_data['status']) !== 1) {
                     throw new Exception('订单已取消或已关闭，无法支付');
                 }
+
+                // 支付渠道由服务端按订单来源渠道推导：订单 channel 在下单时已确定，
+                // 不能在支付阶段被请求参数改写，否则可把 H5 订单切到小程序/APP 渠道并变更资金路由。
+                $orderChannel = (string)$order_data['channel'];
+                if ($channel !== '' && $channel !== $orderChannel) {
+                    throw new Exception('订单下单渠道与当前支付渠道不一致，请重新下单');
+                }
+                $targetChannel = $orderChannel;
+                $payChannel = PayChannel::requirePayable($targetChannel);
+
                 //更新渠道
-                if (!empty($channel) && $channel != $order_data['channel']) {
+                if ($targetChannel !== $order_data['channel']) {
                     $old_order_no = (string)$order_data['order_no'];
                     $order_no = build_order_no(); // 更好渠道后更新订单号
                     $shopid = intval($order_data['shopid'] ?? 0);
                     // 订单号改写与优惠记录迁移必须同事务：任一环节失败整体回滚，
                     // 避免「订单号已变、记录仍挂旧号」导致支付后的 settle 与取消/退款时的 rollback 全部落空
-                    Db::transaction(function () use ($order_data, $old_order_no, $order_no, $channel, $shopid) {
+                    Db::transaction(function () use ($order_data, $old_order_no, $order_no, $targetChannel, $shopid) {
                         // 乐观锁：仅当订单号仍是本次读取到的旧号时才允许改写，
                         // 防止并发/重复请求各自换号，导致订单与优惠记录挂在不同单号上而失联
                         $affected = $this->OrderModel->where('id', $order_data['id'])
                             ->where('order_no', $old_order_no)
                             ->update([
                                 'order_no'    => $order_no,
-                                'channel'     => $channel,
+                                'channel'     => $targetChannel,
                                 'update_time' => time(),
                             ]);
                         if (intval($affected) !== 1) {
@@ -86,7 +97,7 @@ class Pay extends Api
                         }
 
                         // 订单号变更后同步迁移优惠链路记录（折扣占用 / 券占用 / 拼团成员）：
-                        // 三者均以 order_no 为键，若不迁移，支付成功后的 settle 与取消/退款时的 rollback 都会失效
+                        // 三者都以 order_no 为键，若不迁移，支付成功后的 settle 与取消/退款时的 rollback 都会失效
                         $migrations = [
                             '限时折扣' => \app\common\service\Discount::migrateOrderNo($old_order_no, $order_no),
                             '优惠券'   => \app\common\service\Coupon::migrateOrderNo($shopid, $old_order_no, $order_no),
@@ -105,7 +116,7 @@ class Pay extends Api
                         }
                     });
                     $order_data['order_no'] = $order_no;
-                    $order_data['channel'] = $channel;
+                    $order_data['channel'] = $targetChannel;
                 }
                 //数据处理
                 if ($order_data['app'] == 'vip' || $order_data['app'] == 'svip' || $order_data['order_info_type'] == 'vipcard') {
@@ -142,21 +153,14 @@ class Pay extends Api
                 } else {
                     $notify_url = request()->domain() . "/api/pay/callback";
                     $notify_url .= "/channel/{$order_data['channel']}";
-                    $notify_url .= "/pay_channel/{$this->params['pay_channel']}";
+                    $notify_url .= "/pay_channel/{$payChannel}";
                     $notify_url .= "/shopid/{$order_data['shopid']}";
                     $notify_url .= "/app/{$order_data['app']}";
-                }
-
-                // 渠道支持性校验：未实现的渠道必须显式报错，
-                // 否则会落到"无支付参数"的空返回（前端拿不到支付凭证却收到成功）
-                if (!in_array($order_data['channel'], ['weixin_h5', 'weixin_work', 'weixin_mp', 'h5', 'pc', 'app_android', 'app_ios', 'app_harmony', 'douyin_mp', 'baidu_mp'], true)) {
-                    throw new Exception('当前渠道暂不支持支付：' . $order_data['channel']);
                 }
 
                 // 根据渠道发起支付
                 if (
                     $order_data['channel'] == 'weixin_h5' ||
-                    $order_data['channel'] == 'weixin_work' ||
                     $order_data['channel'] == 'weixin_mp' ||
                     $order_data['channel'] == 'h5' ||
                     $order_data['channel'] == 'pc' ||
@@ -167,7 +171,7 @@ class Pay extends Api
                     // 获取支付参数（以订单 shopid 为准，防止客户端 shopid 篡改导致用错商户配置）
                     $order_shopid = intval($order_data['shopid'] ?? 0);
                     $config = ChannelServer::config($order_data['channel'], $order_shopid);
-                    if ($order_data['channel'] == 'weixin_h5' || $order_data['channel'] == 'weixin_mp' || $order_data['channel'] == 'weixin_work') {
+                    if ($order_data['channel'] == 'weixin_h5' || $order_data['channel'] == 'weixin_mp') {
                         // 获取用户openid（同样以订单 shopid 取会员绑定，保证 openid 与商户 appid 匹配）
                         $openid = MemberSync::where([
                             ['shopid', '=', $order_shopid],
@@ -175,6 +179,9 @@ class Pay extends Api
                             ['type', '=', $order_data['channel']]
                         ])->value('openid');
 
+                        if (empty($openid)) {
+                            throw new Exception('未获取到当前渠道的微信 openid，请重新授权后再支付');
+                        }
                         $pay_data['openid'] = $openid;
                     }
 
@@ -185,7 +192,7 @@ class Pay extends Api
                     $pay_data['total_fee'] = intval(round($order_data['paid_fee'] * 100));
                     $pay_data['notify_url'] = $notify_url;
                     // 发起支付
-                    $PayService = PayServer::init($config['appid'], $this->params['pay_channel']);
+                    $PayService = PayServer::init($config['appid'], $payChannel);
                     if (!$PayService || !$PayService->server) {
                         throw new Exception('支付服务初始化失败');
                     }
@@ -227,12 +234,12 @@ class Pay extends Api
                     $result_pay = BaiduMiniProgramServer::createOrder($pay_data);
                 }
 
-                //更改支付渠道标识
+                //更改支付渠道标识：以服务端映射为准，禁止客户端把抖音/百度订单写成微信
                 $channel_map = [
                     // 主键ID
                     'id' => $order_data['id'],
                     // 支付渠道
-                    'pay_channel' => $this->params['pay_channel']
+                    'pay_channel' => $payChannel
                 ];
                 $this->OrderModel->edit($channel_map);
 
@@ -259,11 +266,12 @@ class Pay extends Api
                 throw new Exception('无权操作该订单');
             }
 
-            // 获取支付参数（以订单 shopid 为准）
-            $config = ChannelServer::config($order_data['channel'], intval($order_data['shopid'] ?? 0));
             // 微信支付
-            if ($order_data['channel'] == 'weixin_h5' || $order_data['channel'] == 'weixin_mp' || $order_data['channel'] == 'weixin_work') {
-                $PayService = PayServer::init($config['appid'], $this->params['pay_channel']);
+            if (in_array($order_data['channel'], ['weixin_h5', 'weixin_mp', 'h5', 'pc', 'app_android', 'app_ios', 'app_harmony'], true)) {
+                // 获取支付参数（以订单 shopid 为准）
+                $config = ChannelServer::config($order_data['channel'], intval($order_data['shopid'] ?? 0));
+                $payChannel = PayChannel::requirePayable((string)$order_data['channel']);
+                $PayService = PayServer::init($config['appid'], $payChannel);
                 if (!$PayService || !$PayService->server) {
                     throw new Exception('支付服务初始化失败');
                 }
@@ -271,6 +279,7 @@ class Pay extends Api
 
                 return $this->success('success', $result);
             }
+            throw new Exception('当前渠道暂不支持查询支付单：' . $order_data['channel']);
         } catch (Exception $e) {
             return $this->error($e->getMessage());
         }
@@ -293,8 +302,12 @@ class Pay extends Api
                     throw new Exception('无权操作该订单');
                 }
 
+                if (!in_array($order_data['channel'], ['weixin_h5', 'weixin_mp', 'h5', 'pc', 'app_android', 'app_ios', 'app_harmony'], true)) {
+                    throw new Exception('当前渠道暂不支持关闭支付单：' . $order_data['channel']);
+                }
                 $config = ChannelServer::config($order_data['channel'], intval($order_data['shopid'] ?? 0));
-                $PayService = PayServer::init($config['appid'], $this->params['pay_channel']);
+                $payChannel = PayChannel::requirePayable((string)$order_data['channel']);
+                $PayService = PayServer::init($config['appid'], $payChannel);
                 if (!$PayService || !$PayService->server) {
                     throw new Exception('支付服务初始化失败');
                 }
@@ -379,9 +392,9 @@ class Pay extends Api
             $this->params['channel'] == 'app_ios' ||
             $this->params['channel'] == 'app_harmony'
         )) {
-            //实例化支付服务
+            //实例化支付服务：微信回调固定使用 weixin，不能信任回调 URL 中的支付方式参数
             $config = ChannelServer::config($this->params['channel'], $this->shopid);
-            $PayService = PayServer::init($config['appid'], $this->params['pay_channel']);
+            $PayService = PayServer::init($config['appid'], 'weixin');
             if (!$PayService || !$PayService->server) {
                 throw new Exception('支付服务初始化失败');
             }
@@ -507,6 +520,23 @@ class Pay extends Api
             if ($this->params['channel'] == 'baidu_mp') {
                 return BaiduMiniProgramServer::returnMsg(-1, 'error');
             }
+            return false;
+        }
+        // 回调来源渠道必须与订单来源渠道一致，防止用某个渠道的合法回调
+        // 去结算另一个渠道的订单（例如拿抖音回调结算微信 H5 订单）。
+        if (!empty($this->params['channel']) && (string)$order_info['channel'] !== (string)$this->params['channel']) {
+            Log::write('[pay-notify] 回调渠道与订单渠道不一致 order_no=' . $order_no
+                . ' order_channel=' . $order_info['channel'] . ' notify_channel=' . $this->params['channel']);
+            if (in_array($this->params['channel'], ['weixin_mp', 'weixin_h5', 'weixin_work', 'h5', 'pc', 'app_android', 'app_ios', 'app_harmony'], true)) {
+                return $this->payXmlMsg('FAIL', '订单渠道不匹配');
+            }
+            if ($this->params['channel'] == 'douyin_mp') {
+                return DouyinMiniProgramServer::returnMsg(-1, 'error');
+            }
+            if ($this->params['channel'] == 'baidu_mp') {
+                return BaiduMiniProgramServer::returnMsg(-1, 'error');
+            }
+            return false;
         }
         if ($order_info['paid'] == 1) {
             // 历史脏单自愈：VIP 卡订单已付款但会员权益未发放时，不能按已支付直接返回成功，

@@ -493,16 +493,17 @@ class WechatPayment extends PayService
         $mchid = $this->config['mch_id'];
         $nonceStr = $this->generateNonceStr();
         $timestamp = time();
-        $package = 'prepay_id=' . $prepay_id;
-
-        $sign = $this->buildSignForJsapi($appid, $nonceStr, $timestamp, $package);
+        // APP 调起参数与 JSAPI 不同：package 固定 Sign=WXPay，prepayid 单独传递；
+        // v3 签名串使用 prepay_id 本身，不能把 "prepay_id=" 前缀带入签名。
+        $sign = $this->buildSignForJsapi($appid, $nonceStr, $timestamp, $prepay_id);
 
         return [
             'appId' => $appid,
             'partnerId' => $mchid,
+            'prepayId' => $prepay_id,
             'timeStamp' => (string)$timestamp,
             'nonceStr' => $nonceStr,
-            'package' => $package,
+            'package' => 'Sign=WXPay',
             'signType' => 'RSA',
             'paySign' => $sign
         ];

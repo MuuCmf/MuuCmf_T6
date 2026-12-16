@@ -65,7 +65,8 @@ class Channel
                     throw  new Exception('抖音小程序配置信息不存在');
                 }
                 break;
-            // APP 支付（安卓/iOS/鸿蒙）：使用微信公众号配置中的 appid
+            // APP 支付（安卓/iOS/鸿蒙）：必须使用开放平台移动应用 appid；
+            // 公众号 appid 不能用于微信 APP 支付，缺失时直接报配置错误。
             case 'app_android':
             case 'app_ios':
             case 'app_harmony':
@@ -73,6 +74,11 @@ class Channel
                 if (empty($data)) {
                     throw  new Exception('微信公众号配置文件不存在，请先配置公众号信息');
                 }
+                $appAppid = trim((string)config('extend.WX_APP_APPID', ''));
+                if ($appAppid === '') {
+                    throw new Exception('APP支付未配置微信开放平台移动应用AppID，请先在支付配置中填写');
+                }
+                $data['appid'] = $appAppid;
                 break;
 
             default:
