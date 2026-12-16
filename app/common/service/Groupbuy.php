@@ -254,6 +254,31 @@ class Groupbuy
     }
 
     /**
+     * 查询订单对应的拼团成员状态
+     *
+     * 调用方（支付成功竞态补偿）用它区分 settle() 返回 false 的语义：
+     * 2/3 表示成员已退款/已取消，订单必须退款；null 表示 business 不可用或无记录，不能判定团失败。
+     * 读路径与 settle 保持同一门控（引擎类存在即可），避免 business 卸载时被误判。
+     *
+     * @param string $orderNo 订单号
+     * @return int|null 0 待支付 / 1 已支付 / 2 已退款 / 3 已取消；null 表示无法判定
+     */
+    public static function memberStatus(string $orderNo): ?int
+    {
+        $engine = self::engineForWrite(self::ENGINECLASS);
+        if ($engine === null || !method_exists($engine, 'memberStatus')) {
+            return null;
+        }
+
+        try {
+            return (new $engine())->memberStatus($orderNo);
+        } catch (\Throwable $e) {
+            Log::warning('[groupbuy] memberStatus 查询失败，order_no=' . $orderNo . '：' . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
      * 订单取消/删除：成员置为已取消，未成团回退人数
      *
      * @param int    $shopid  平台/店铺 ID
