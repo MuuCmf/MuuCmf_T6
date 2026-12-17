@@ -85,7 +85,7 @@ class Member extends Base
             'nickname' => $nickname,
             'sex' => 0,
             'status' => 1,
-            'reg_ip' => request()->ip(),
+            'reg_ip' => client_ip(),
             'reg_channel' => $channel
         ];
 
@@ -593,7 +593,7 @@ class Member extends Base
         $data = [
             'login' => $user['login'] + 1,
             'last_login_time' => time(),
-            'last_login_ip' => request()->ip(),
+            'last_login_ip' => client_ip(),
         ];
 
         $res = $this->where('uid', $uid)->save($data);
@@ -950,7 +950,7 @@ class Member extends Base
             'avatar'    => $data['avatar'] ?? '',
             'sex'       => $data['sex'] ?? 0,
             'status'    => 1,
-            'reg_ip' => request()->ip(),
+            'reg_ip' => client_ip(),
             'reg_channel' => $oauthType
         ];
         //写入会员表

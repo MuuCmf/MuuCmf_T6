@@ -4,7 +4,7 @@ namespace app\common\service\lbs;
 
 use app\common\service\RateLimiter;
 use app\common\service\RegionDict;
-use app\common\service\SslCaResolver;
+use app\common\service\http\Transport;
 use think\facade\Cache;
 use think\facade\Log;
 
@@ -696,54 +696,24 @@ class Lbs
             return null;
         }
 
-        $ch = curl_init($url);
-        $options = [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT_MS => self::REVERSE_CONNECT_MS,
-            CURLOPT_TIMEOUT_MS => self::REVERSE_TIMEOUT_MS,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_USERAGENT => 'MuuCmf-lbs/1.0',
-        ];
-        // CA 证书：Windows 版 PHP 默认不带（curl.cainfo 常为空），不显式指定会以
-        // "unable to get local issuer certificate" 全局失败，表现为"key 对了也永远 fallback"。
-        $ca = self::caBundle();
-        if ($ca !== '') {
-            $options[CURLOPT_CAINFO] = $ca;
-        }
-        curl_setopt_array($ch, $options);
-        $body  = curl_exec($ch);
-        $errno = curl_errno($ch);
-        $error = curl_error($ch);
-        curl_close($ch);
+        $http = Transport::send([
+            'url' => $url,
+            'method' => 'GET',
+            'connect_timeout_ms' => self::REVERSE_CONNECT_MS,
+            'timeout_ms' => self::REVERSE_TIMEOUT_MS,
+            'verify_ssl' => true,
+            'user_agent' => 'MuuCmf-lbs/1.0',
+        ]);
 
-        if ($errno !== 0 || !is_string($body) || $body === '') {
-            Log::record('[lbs] 位置服务请求失败 errno=' . $errno . ' err=' . $error, 'warning');
+        if ($http->errno !== 0 || $http->body === '') {
+            Log::record('[lbs] 位置服务请求失败 errno=' . $http->errno . ' err=' . $http->error, 'warning');
 
             return null;
         }
 
-        $json = json_decode($body, true);
+        $json = json_decode($http->body, true);
 
         return is_array($json) ? $json : null;
-    }
-
-    /**
-     * CA 证书包路径（统一走 SslCaResolver）
-     */
-    protected static function caBundle(): string
-    {
-        static $ca = null;
-        if ($ca !== null) {
-            return $ca;
-        }
-
-        $ca = (new SslCaResolver())->resolve();
-        if ($ca === '') {
-            Log::record('[lbs] 未找到 CA 证书包，HTTPS 位置服务会失败；请确认 php_server/extend/ssl/cacert.pem 随代码部署', 'warning');
-        }
-
-        return $ca;
     }
 
     /**

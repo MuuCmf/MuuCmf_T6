@@ -25,6 +25,9 @@ class HtmlSanitizer
         'link', 'meta', 'base', 'svg', 'math', 'template',
     ];
 
+    /** 「简短富文本」标签白名单：门店介绍/协议摘要等只允许基础排版 */
+    private const BRIEF_TAGS = ['p', 'br', 'strong', 'b', 'em', 'i', 'u', 'ul', 'ol', 'li'];
+
     private const URL_ATTRS = ['href', 'src', 'poster'];
 
     public static function clean($html): string
@@ -88,6 +91,31 @@ class HtmlSanitizer
         }
 
         return $out;
+    }
+
+    /**
+     * 简短富文本净化（标签白名单 + 属性全剥离）
+     *
+     * 与 clean() 的差别：不接受任何属性（含 href/src/style/on*），适合门店介绍这类
+     * 「只允许基础排版」的字段，从根上避免富文本成为 XSS 入口。
+     * 需要链接/图片/内联样式的富文本仍走 clean() 或 common\service\Html。
+     */
+    public static function cleanBrief($html): string
+    {
+        $html = (string)($html ?? '');
+        if ($html === '') {
+            return '';
+        }
+        if (strpos($html, '<') === false) {
+            return $html;
+        }
+        // script / style 连内容一起删，避免标签被剥离后残留脚本文本
+        $html = preg_replace('#<(script|style)[^>]*>.*?</\1>#is', '', $html);
+        $html = strip_tags($html, '<' . implode('><', self::BRIEF_TAGS) . '>');
+        // strip_tags 会保留属性，这里二次剥离，只留纯标签
+        $html = preg_replace('#<([a-z0-9]+)(\s[^>]*)?/?>#i', '<$1>', $html);
+
+        return trim((string)$html);
     }
 
     /** 只放行相对地址、锚点与 http(s) 绝对地址，拒绝 javascript:/data: 等协议 */

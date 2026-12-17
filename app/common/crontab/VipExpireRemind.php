@@ -6,6 +6,7 @@ namespace app\common\crontab;
 use think\facade\Db;
 use think\facade\Log;
 use app\common\model\CrontabLog;
+use app\common\service\DbLock;
 use app\common\service\message\MessageCenter;
 
 /**
@@ -183,13 +184,7 @@ class VipExpireRemind
      */
     protected function lock(): bool
     {
-        try {
-            $result = Db::query('SELECT GET_LOCK(?, 5) AS locked', [self::LOCK_NAME]);
-            return !empty($result[0]['locked']);
-        } catch (\Throwable $e) {
-            Log::warning('[svip] lock failed, skip remind: ' . $e->getMessage());
-            return false;
-        }
+        return DbLock::acquire(self::LOCK_NAME, 5) === true;
     }
 
     /**
@@ -199,10 +194,6 @@ class VipExpireRemind
      */
     protected function unlock(): void
     {
-        try {
-            Db::query('SELECT RELEASE_LOCK(?)', [self::LOCK_NAME]);
-        } catch (\Throwable $e) {
-            // 忽略
-        }
+        DbLock::release(self::LOCK_NAME);
     }
 }

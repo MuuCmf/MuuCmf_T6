@@ -54,7 +54,7 @@ class ActionLimit extends Base
      */
     public function banIp($item, $val = null)
     {
-        $ip = !empty($item['action_ip']) ? $item['action_ip'] : request()->ip();
+        $ip = !empty($item['action_ip']) ? $item['action_ip'] : client_ip();
         if (!$ip || !filter_var($ip, FILTER_VALIDATE_IP)) {
             return;
         }
@@ -133,7 +133,7 @@ class ActionLimit extends Base
 
     public function checkOne($item)
     {
-        $item['action_ip'] = $item['action_ip'] ? request()->ip() : null;
+        $item['action_ip'] = $item['action_ip'] ? client_ip() : null;
         foreach ($item as $k => $v) {
             if (empty($v)) {
                 unset($item[$k]);

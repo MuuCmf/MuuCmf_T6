@@ -320,22 +320,20 @@ if (!function_exists('curl_get_headers')) {
      */
     function curl_get_headers($url)
     {
-        $ch = curl_init();
-        curl_setopt($ch, CURLOPT_URL, $url);
-        curl_setopt($ch, CURLOPT_NOBODY, 1);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-        curl_setopt($ch, CURLOPT_HEADER, 1);
-        $f = curl_exec($ch);
-        curl_close($ch);
-        $h = explode("\n", $f);
-        $r = array();
-        foreach ($h as $t) {
-            $rr = explode(":", $t, 2);
-            if (count($rr) == 2) {
-                $r[$rr[0]] = trim($rr[1]);
+        $http = \app\common\service\http\Transport::send([
+            'url' => $url,
+            'method' => 'HEAD',
+        ]);
+
+        $headers = [];
+        foreach ($http->headers as $line) {
+            $parts = explode(':', $line, 2);
+            if (count($parts) === 2) {
+                $headers[trim($parts[0])] = trim($parts[1]);
             }
         }
-        return $r;
+
+        return $headers;
     }
 }
 
@@ -354,68 +352,45 @@ if (!function_exists('curl_request')) {
     function curl_request($url, $post = [], $cookie = '', $returnCookie = 0, $verifySsl = false,
                           $timeout = 10, $connectTimeout = 3)
     {
-        $curl = curl_init();
-        curl_setopt($curl, CURLOPT_URL, $url);
-        curl_setopt($curl, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.1; Trident/6.0)');
-        curl_setopt($curl, CURLOPT_FOLLOWLOCATION, 1);
-        curl_setopt($curl, CURLOPT_AUTOREFERER, 1);
-        curl_setopt($curl, CURLOPT_REFERER, request()->domain());
-        curl_setopt($curl, CURLOPT_DNS_USE_GLOBAL_CACHE, false ); #使用DNS缓存
-        curl_setopt($curl, CURLOPT_DNS_CACHE_TIMEOUT, 2 );
-        curl_setopt($curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4 );#禁用IPV6
-        if ($post) {
-            curl_setopt($curl, CURLOPT_POST, 1);
-            curl_setopt($curl, CURLOPT_POSTFIELDS, http_build_query($post));
-        }
+        $headers = ['Referer: ' . request()->domain()];
         if ($cookie) {
-            curl_setopt($curl, CURLOPT_COOKIE, $cookie);
-        }
-        curl_setopt($curl, CURLOPT_HEADER, $returnCookie);
-        // 连接超时与总超时分离：不可达/黑洞地址在连接阶段快速失败，
-        // 避免后台请求被逐个云端调用拖住
-        curl_setopt($curl, CURLOPT_CONNECTTIMEOUT, max(1, (int) $connectTimeout));
-        curl_setopt($curl, CURLOPT_TIMEOUT, max(1, (int) $timeout));
-        curl_setopt($curl, CURLOPT_RETURNTRANSFER, 1);
-
-        // 按需开启严格证书校验：CA 包解析统一走 app\common\service\SslCaResolver
-        // （php.ini → 项目内置 extend/ssl/cacert.pem → 系统证书库），各模块共用同一套口径，
-        // 避免这里一套、micro/trace 又各写一套，改一处漏三处
-        $sslCaFile = '';
-        if ($verifySsl) {
-            $sslCaFile = (new \app\common\service\SslCaResolver())->resolve();
-        }
-        if ($sslCaFile && @is_file($sslCaFile)) {
-            curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, true);
-            curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, 2);
-            curl_setopt($curl, CURLOPT_CAINFO, $sslCaFile);
-        } elseif ($verifySsl) {
-            // 调用方要求校验证书但没有可用 CA 包时仍保持校验，交由系统 CA 处理：
-            // 静默关闭校验会让调用方误以为安全，实际可被中间人替换响应或安装包。
-            \think\facade\Log::error('curl_request ssl verify requested but CA bundle not found: ' . $sslCaFile);
-            curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, true);
-            curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, 2);
-        } else {
-            curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, false);
-            curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, false);
+            $headers[] = 'Cookie: ' . $cookie;
         }
 
-        $data = curl_exec($curl);
-        if (curl_errno($curl)) {
-            $error = curl_error($curl);
-            curl_close($curl);
-            return $error;
+        $isPost = !empty($post);
+        $http = \app\common\service\http\Transport::send([
+            'url' => $url,
+            'method' => $isPost ? 'POST' : 'GET',
+            'headers' => $headers,
+            'body' => $isPost ? http_build_query($post) : '',
+            // 连接超时与总超时分离：不可达/黑洞地址在连接阶段快速失败，
+            // 避免后台请求被逐个云端调用拖住
+            'timeout' => max(1, (int) $timeout),
+            'connect_timeout' => max(1, (int) $connectTimeout),
+            'follow_redirects' => true,
+            'ipv4_only' => true,
+            'user_agent' => 'Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.1; Trident/6.0)',
+            // 按需开启严格证书校验：CA 包由传输层统一解析
+            'verify_ssl' => (bool) $verifySsl,
+        ]);
+
+        if ($http->errno !== 0) {
+            return $http->error;
         }
-        curl_close($curl);
 
         if ($returnCookie) {
-            list($header, $body) = explode("\r\n\r\n", $data, 2);
-            preg_match_all("/Set\-Cookie:([^;]*);/", $header, $matches);
-            $info['cookie'] = substr($matches[1][0], 1);
-            $info['content'] = $body;
-            return $info;
-        } else {
-            return $data;
+            $cookieValue = '';
+            foreach ($http->headers as $line) {
+                if (stripos($line, 'Set-Cookie:') === 0 && preg_match('/Set-Cookie:\s*([^;]*);?/i', $line, $match)) {
+                    $cookieValue = $match[1];
+                    break;
+                }
+            }
+
+            return ['cookie' => $cookieValue, 'content' => $http->body];
         }
+
+        return $http->body;
     }
 }
 

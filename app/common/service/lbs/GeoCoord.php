@@ -22,6 +22,9 @@ final class GeoCoord
     /** 纬度 1 度对应米数（球面近似，用于边界框） */
     const METERS_PER_LAT = 111000.0;
 
+    /** 地球半径（WGS84 长半轴，米）：PHP haversine 与 SQL ST_Distance_Sphere 必须同源 */
+    const EARTH_RADIUS = 6378138;
+
     /**
      * 经纬度是否在合法范围
      */
@@ -152,14 +155,15 @@ final class GeoCoord
      * 与 local controller/api/Store::distance() 同一套 haversine，保留两位小数，
      * 保证"列表算距离"和"详情算距离"结果一致。
      *
-     * 地球半径取 6378138（WGS84 长半轴）。注意 MySQL 的 ST_Distance_Sphere 默认半径是 6370986，
-     * 同一对点会比这里小 0.11%（10km 差约 11m）。两处同时用于半径筛选时必须显式对齐：
+     * 地球半径取 {@see self::EARTH_RADIUS}（6378138，WGS84 长半轴）。注意 MySQL 的
+     * ST_Distance_Sphere 默认半径是 6370986，同一对点会比这里小 0.11%（10km 差约 11m）。
+     * 两处同时用于半径筛选时必须显式对齐（SQL 侧引用同一常量，见 local\service\Nearby）：
      *   ST_Distance_Sphere(POINT(lng,lat), POINT(lng2,lat2), 6378138)
      * 否则「SQL 粗筛在半径内、PHP 精算刚好超出」的门店会在边界上忽隐忽现。
      */
     public static function haversine(float $lat1, float $lng1, float $lat2, float $lng2): float
     {
-        $earth = 6378138.0;
+        $earth = (float) self::EARTH_RADIUS;
         $radLat1 = deg2rad($lat1);
         $radLat2 = deg2rad($lat2);
         $a = $radLat1 - $radLat2;

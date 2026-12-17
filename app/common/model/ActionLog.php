@@ -35,7 +35,7 @@ class ActionLog extends Base
 		//插入行为日志
 		$data['action_id'] = $action_info['id'];
 		$data['uid'] = $uid;
-		$data['action_ip'] = request()->ip();
+		$data['action_ip'] = client_ip();
 		$data['model'] = $model;
 		$data['record_id'] = $record_id;
 		$data['create_time'] = time();

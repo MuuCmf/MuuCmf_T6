@@ -5,6 +5,7 @@ namespace app\common\service\aftersale\executor;
 use think\facade\Db;
 use think\facade\Log;
 use app\common\model\Refund;
+use app\common\service\DbLock;
 use app\common\service\aftersale\Lifecycle;
 use app\common\service\aftersale\RefundStatus;
 use app\common\service\aftersale\policy\PolicyRegistry;
@@ -49,8 +50,7 @@ class RefundExecutor
     public static function acquireOrderLock(string $orderNo): string
     {
         $lockName = self::orderLockName($orderNo);
-        $lockResult = Db::query('SELECT GET_LOCK(?, 0) AS locked', [$lockName]);
-        if (empty($lockResult[0]['locked'])) {
+        if (DbLock::acquire($lockName, 0) !== true) {
             throw new \Exception('该订单正在退款处理中，请稍后重试');
         }
         return $lockName;
@@ -61,11 +61,7 @@ class RefundExecutor
      */
     public static function releaseOrderLock(string $lockName): void
     {
-        try {
-            Db::query('SELECT RELEASE_LOCK(?)', [$lockName]);
-        } catch (\Throwable $e) {
-            Log::warning('[售后] 释放退款锁失败：' . $e->getMessage());
-        }
+        DbLock::release($lockName);
     }
 
     /**
@@ -86,8 +82,7 @@ class RefundExecutor
 
         // 订单级互斥：同一订单不同退款单号也只能串行处理，避免重复打款
         $lockName = self::orderLockName($orderNo !== '' ? $orderNo : (string)$orderId);
-        $lockResult = Db::query('SELECT GET_LOCK(?, 0) AS locked', [$lockName]);
-        if (empty($lockResult[0]['locked'])) {
+        if (DbLock::acquire($lockName, 0) !== true) {
             throw new \Exception('该订单正在退款处理中，请稍后重试');
         }
 

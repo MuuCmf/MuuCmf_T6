@@ -1,6 +1,7 @@
 <?php
 namespace app\common\service\bytedance;
 
+use app\common\service\http\Transport;
 use think\facade\Cache;
 use app\common\model\DouyinMpConfig;
 use app\common\model\Orders as OrdersModel;
@@ -291,24 +292,18 @@ class DouyinMp
 
     public function post($url, $data = [], $second = 30, $header = [])
     {
-        $curl = curl_init();
+        $result = Transport::send([
+            'url' => $url,
+            'method' => 'POST',
+            'headers' => $header,
+            // 数组交给 cURL 编码成 multipart/form-data，与历史实现一致
+            'body' => $data,
+            'timeout' => $second,
+            // 抖音开放平台历史上不校验证书，保持行为不变
+            'verify_ssl' => false,
+        ]);
 
-        if (stripos($url, "https") === 0) {
-            curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, false);
-            curl_setopt($curl, CURLOPT_SSL_VERIFYHOST, false);
-            curl_setopt($curl, CURLOPT_SSLVERSION, 1);
-        }
-        curl_setopt($curl, CURLOPT_TIMEOUT, $second);
-        curl_setopt($curl, CURLOPT_URL, $url);
-        curl_setopt($curl, CURLOPT_HEADER, false);
-        curl_setopt($curl, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($curl, CURLOPT_POST, true);
-        curl_setopt($curl, CURLOPT_POSTFIELDS, $data);
-        if (!empty($header)) {
-            curl_setopt($curl, CURLOPT_HTTPHEADER, $header);
-        }
-        list($content, $status) = [curl_exec($curl), curl_getinfo($curl), curl_close($curl)];
-        return (intval($status["http_code"]) === 200) ? $content : false;
+        return $result->status === 200 ? $result->body : false;
     }
 
     /**

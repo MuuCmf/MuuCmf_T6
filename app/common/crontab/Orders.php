@@ -4,6 +4,7 @@ namespace app\common\crontab;
 
 use app\common\model\CrontabLog;
 use app\common\model\Orders as OrdersModel;
+use app\common\service\DbLock;
 use app\common\service\order\CancelService;
 use think\facade\Db;
 use think\facade\Log;
@@ -143,16 +144,8 @@ class Orders
      */
     protected function lock(int $shopid): ?bool
     {
-        try {
-            $result = Db::query('SELECT GET_LOCK(?, ' . self::LOCK_TIMEOUT . ') AS locked', [
-                'muucmf_order_cancel_' . $shopid,
-            ]);
-            return !empty($result[0]['locked']) ? true : false;
-        } catch (\Throwable $e) {
-            // 锁不可用时降级为无锁执行，由 CancelService 的 CAS 保证安全
-            Log::warning('[订单自动取消] 获取任务锁失败，降级为无锁执行：' . $e->getMessage());
-            return null;
-        }
+        // 锁不可用时返回 null，降级为无锁执行，由 CancelService 的 CAS 保证安全
+        return DbLock::acquire('muucmf_order_cancel_' . $shopid, self::LOCK_TIMEOUT);
     }
 
     /**
@@ -163,10 +156,6 @@ class Orders
      */
     protected function unlock(int $shopid): void
     {
-        try {
-            Db::query('SELECT RELEASE_LOCK(?)', ['muucmf_order_cancel_' . $shopid]);
-        } catch (\Throwable $e) {
-            Log::warning('[订单自动取消] 释放任务锁失败：' . $e->getMessage());
-        }
+        DbLock::release('muucmf_order_cancel_' . $shopid);
     }
 }

@@ -9,6 +9,7 @@ use app\common\model\MessageRecord;
 use app\common\model\MessageSuppression;
 use app\common\model\MessageSubscription;
 use app\common\model\MessageTask;
+use app\common\service\DbLock;
 use app\common\service\message\channel\ChannelResult;
 
 /**
@@ -51,16 +52,9 @@ class Dispatcher
     public function runBatch(int $taskId): array
     {
         $lockName = 'muucmf_msg_task_' . $taskId;
-        $locked = false;
-
-        try {
-            $result = Db::query('SELECT GET_LOCK(?, 0) AS locked', [$lockName]);
-            // 只有明确拿到锁（返回 1）才执行：查询异常/NULL 时跳过本批，
-            // 由 MessageRetry 补投，不能无互斥并发导致整批重复发送
-            $locked = isset($result[0]['locked']) && (int)$result[0]['locked'] === 1;
-        } catch (\Throwable $e) {
-            $locked = false;
-        }
+        // 只有明确拿到锁（true）才执行：查询异常/NULL 时跳过本批，
+        // 由 MessageRetry 补投，不能无互斥并发导致整批重复发送
+        $locked = DbLock::acquire($lockName, 0) === true;
 
         if (!$locked) {
             return ['executed' => 0, 'reason' => 'batch_locked'];
@@ -70,11 +64,7 @@ class Dispatcher
             return $this->executeBatch($taskId);
         } finally {
             if ($locked) {
-                try {
-                    Db::query('SELECT RELEASE_LOCK(?)', [$lockName]);
-                } catch (\Throwable $e) {
-                    // 连接断开时 MySQL 会自动释放命名锁，忽略
-                }
+                DbLock::release($lockName);
             }
         }
     }

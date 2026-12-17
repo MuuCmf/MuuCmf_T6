@@ -2,6 +2,7 @@
 
 namespace app\admin\lib;
 
+use app\common\service\http\Transport;
 use app\common\model\Module;
 use app\common\service\UpgradeIgnore;
 use think\Exception;
@@ -222,24 +223,21 @@ class Upgrade
         } catch (\Throwable $e) {
             trace('cloud signature payload exception: ' . $e->getMessage(), 'error');
         }
-        $ch = curl_init(); //初始化一个cURL会话
-        curl_setopt($ch, CURLOPT_URL, $source); //抓取url
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1); //是否显示头信息
-        //curl_setopt($ch, CURLOPT_SSLVERSION, 3);//传递一个包含SSL版本的长参数
-        curl_setopt($ch, CURLINFO_HEADER_OUT, true); //TRUE 时追踪句柄的请求字符串，从 PHP 5.1.3 开始可用。这个很关键，就是允许你查看请求header
-        // 强制校验证书链与主机名：升级通道传输的是可执行代码，关闭校验等于给中间人开门
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-        $data = curl_exec($ch); // 执行一个cURL会话
-        $response = curl_getinfo($ch);
-        $error = curl_error($ch); //返回一条最近一次cURL操作明确的文本的错误信息。
-        curl_close($ch); //关闭一个cURL会话并且释放所有资源
+        $http = Transport::send([
+            'url' => $source,
+            'method' => 'GET',
+            'connect_timeout' => 10,
+            // 升级包含可执行代码，下载窗口放宽到 10 分钟；证书必须校验，关闭等于给中间人开门
+            'timeout' => 600,
+            'verify_ssl' => true,
+        ]);
+        $data = $http->body;
         //处理返回的错误信息：curl 层错误（含 TLS 校验失败）必须先于内容类型判断抛出
-        if ($error) {
-            $this->log($params['app_name'] ?? 'system', $params['version'] ?? '', 'error', '下载文件失败：' . $error, [
+        if ($http->errno !== 0) {
+            $this->log($params['app_name'] ?? 'system', $params['version'] ?? '', 'error', '下载文件失败：' . $http->error, [
                 'file' => $save_path,
             ]);
-            throw new Exception($error);
+            throw new Exception($http->error);
         }
         $log_app = $params['app_name'] ?? 'system';
         $log_version = $params['version'] ?? '';
@@ -248,7 +246,7 @@ class Upgrade
         $md5_ok = $expect_md5 !== '' && md5((string) $data) === $expect_md5;
         if (!$md5_ok) {
             // 不是二进制流：几乎一定是云端错误响应（JSON），把云端 msg 抛给用户
-            if (!$this->isBinaryContentType((string) ($response['content_type'] ?? ''))) {
+            if (!$this->isBinaryContentType($http->contentType)) {
                 $error = json_decode($data, true);
                 $msg = is_array($error) && isset($error['msg']) ? (string) $error['msg'] : '云端返回异常';
                 $this->log($log_app, $log_version, 'error', '云端返回异常', [

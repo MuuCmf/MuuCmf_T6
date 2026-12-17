@@ -17,10 +17,11 @@ class Html
 
     /**
      * 净化富文本
-     * @param string $html 原始 HTML
+     * @param string      $html        原始 HTML
+     * @param string|null $classPrefix 允许的 class 前缀；null 表示不过滤 class（栏目富文本等通用场景）
      * @return string 净化后的 HTML；净化失败时退化为转义文本
      */
-    public static function sanitize($html)
+    public static function sanitize($html, $classPrefix = self::ALLOWED_CLASS_PREFIX)
     {
         $html = (string) $html;
         if (trim($html) === '') {
@@ -49,7 +50,9 @@ class Html
 
             $purified = (new \HTMLPurifier($config))->purify($html);
 
-            return self::filterClassPrefix($purified, self::ALLOWED_CLASS_PREFIX);
+            return $classPrefix === null
+                ? $purified
+                : self::filterClassPrefix($purified, (string) $classPrefix);
         } catch (\Throwable $e) {
             // 净化组件异常时退化为纯文本，避免原样输出不可信 HTML
             return nl2br(htmlspecialchars($html, ENT_QUOTES, 'UTF-8'));

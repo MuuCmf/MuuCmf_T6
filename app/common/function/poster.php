@@ -45,15 +45,19 @@ function createPoster($config=array(),$filename="")
             if(empty($referer)){
                 $referer = request()->domain();
             }
-            $ch = curl_init();
-            curl_setopt($ch, CURLOPT_URL, $val['url']);
-            curl_setopt($ch, CURLOPT_REFERER, $_SERVER["HTTP_REFERER"]);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-            curl_setopt($ch, CURLOPT_HEADER, 0);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, FALSE); // https请求 不验证证书和hosts
-            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, FALSE);
-            $output = curl_exec($ch);
-            curl_close($ch);
+            $headers = [];
+            if (isset($_SERVER['HTTP_REFERER']) && $_SERVER['HTTP_REFERER'] !== '') {
+                $headers[] = 'Referer: ' . $_SERVER['HTTP_REFERER'];
+            }
+            $http = \app\common\service\http\Transport::send([
+                'url' => $val['url'],
+                'method' => 'GET',
+                'headers' => $headers,
+                //海报素材可能来自客户自有 CDN，历史上不校验证书，保持行为
+                'verify_ssl' => false,
+                'timeout' => 30,
+            ]);
+            $output = $http->body;
 
             $info = getimagesizefromstring($output);
             $resWidth = $info[0];

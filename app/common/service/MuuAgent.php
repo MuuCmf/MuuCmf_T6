@@ -1,6 +1,7 @@
 <?php
 namespace app\common\service;
 
+use app\common\service\http\Transport;
 use think\facade\Cache;
 use think\facade\Log;
 
@@ -328,43 +329,28 @@ class MuuAgent
      */
     private function curlRequest(string $url, string $method = 'GET', $data = [], array $headers = []): array
     {
-        $ch = curl_init();
+        $http = Transport::send([
+            'url' => $url,
+            'method' => $method,
+            'headers' => $headers,
+            'body' => is_string($data) ? $data : '',
+            'timeout' => 30,
+            // 中台内网常见自签证书，保持历史行为：不校验证书
+            'verify_ssl' => false,
+        ]);
 
-        curl_setopt($ch, CURLOPT_URL, $url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_HEADER, false);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+        $httpCode = $http->status;
 
-        // 先设置 HTTPHEADER，避免 CURLOPT_POSTFIELDS 触发默认的 application/x-www-form-urlencoded
-        if (!empty($headers)) {
-            curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-        }
-
-        if ($method !== 'GET') {
-            curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
-            if (!empty($data)) {
-                curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
-            }
-        }
-
-        $result = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $contentType = curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
-        $error = curl_error($ch);
-        curl_close($ch);
-
-        if ($error) {
-            Log::error('MuuAgent HTTP 请求失败: ' . $error, [
+        if ($http->errno !== 0 || $http->status === 0) {
+            Log::error('MuuAgent HTTP 请求失败: ' . $http->error, [
                 'url' => $url,
                 'http_code' => $httpCode
             ]);
-            return ['error' => $error, 'http_code' => $httpCode];
+            return ['error' => $http->error, 'http_code' => $httpCode];
         }
 
         // 检查响应是否为空
-        if (empty($result)) {
+        if ($http->body === '' || $http->body === '0') {
             Log::error('MuuAgent 响应为空', [
                 'url' => $url,
                 'http_code' => $httpCode
@@ -373,21 +359,21 @@ class MuuAgent
         }
 
         // 去除可能的 BOM 和前后空白字符
-        $result = trim($result);
-        if (substr($result, 0, 3) === "\xEF\xBB\xBF") {
-            $result = substr($result, 3);
+        $body = trim($http->body);
+        if (substr($body, 0, 3) === "\xEF\xBB\xBF") {
+            $body = substr($body, 3);
         }
 
-        $decoded = json_decode($result, true);
+        $decoded = json_decode($body, true);
         if (json_last_error() !== JSON_ERROR_NONE) {
             // 截取响应内容前 1000 字符，避免日志过大
-            $preview = mb_substr($result, 0, 1000, 'UTF-8');
+            $preview = mb_substr($body, 0, 1000, 'UTF-8');
             Log::error('MuuAgent 响应 JSON 解析失败: ' . json_last_error_msg(), [
                 'url' => $url,
                 'http_code' => $httpCode,
-                'content_type' => $contentType,
+                'content_type' => $http->contentType,
                 'response_preview' => $preview,
-                'response_length' => strlen($result)
+                'response_length' => strlen($body)
             ]);
             return ['error' => '响应格式错误', 'http_code' => $httpCode];
         }

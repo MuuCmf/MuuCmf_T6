@@ -8,6 +8,7 @@ use think\facade\Queue;
 use app\common\model\MessageRecord;
 use app\common\model\MessageTask;
 use app\common\queue\MessageRetry as MessageRetryJob;
+use app\common\service\DbLock;
 use app\common\service\Lock;
 use app\common\service\message\ChannelConfigProvider;
 
@@ -268,14 +269,7 @@ class MessageRetry
      */
     protected function lock(int $shopid): bool
     {
-        try {
-            $name = 'muucmf_msg_retry_' . $shopid;
-            $result = Db::query('SELECT GET_LOCK(?, 5) AS locked', [$name]);
-            return !empty($result[0]['locked']);
-        } catch (\Throwable $e) {
-            Log::warning('[message] lock failed, skip shop: ' . $e->getMessage(), ['shopid' => $shopid]);
-            return false;
-        }
+        return DbLock::acquire('muucmf_msg_retry_' . $shopid, 5) === true;
     }
 
     /**
@@ -286,10 +280,6 @@ class MessageRetry
      */
     protected function unlock(int $shopid): void
     {
-        try {
-            Db::query('SELECT RELEASE_LOCK(?)', ['muucmf_msg_retry_' . $shopid]);
-        } catch (\Throwable $e) {
-            // 忽略
-        }
+        DbLock::release('muucmf_msg_retry_' . $shopid);
     }
 }

@@ -44,7 +44,7 @@ class Verify extends Common
             return $this->success('ok', ['required' => false]);
         }
 
-        $ip  = (string) request()->ip();
+        $ip  = (string) client_ip();
         $cfg = config('slider');
         $ipHash = md5($ip);
 
@@ -122,7 +122,7 @@ class Verify extends Common
             return $this->error('滑块验证未开启');
         }
 
-        $ip     = (string) request()->ip();
+        $ip     = (string) client_ip();
         $ipHash = md5($ip);
         $cfg    = config('slider');
 
@@ -221,7 +221,7 @@ class Verify extends Common
         }
 
         $time = time();
-        $ip = (string) request()->ip();
+        $ip = (string) client_ip();
         $subject = md5($account . '|' . $type);
         $resend = (int) config('extend.SMS_RESEND');
         if ($resend <= 0) {

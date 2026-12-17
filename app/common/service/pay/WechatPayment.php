@@ -421,7 +421,7 @@ class WechatPayment extends PayService
                     'currency' => 'CNY'
                 ],
                 'scene_info' => [
-                    'payer_client_ip' => request()->ip(),
+                    'payer_client_ip' => client_ip(),
                     'h5_info' => [
                         'type' => 'Wap'
                     ]

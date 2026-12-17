@@ -180,65 +180,71 @@ if (!function_exists('get_time_unit')) {
 }
 
 /**
- * 获取昨日起始和结束时间戳
+ * 获取昨日起始和结束时间戳（闭区间兼容壳）
  *
- * @return     <type>  ( description_of_the_return_value )
+ * 内部委托 TimeRange::previous('day')，返回 [昨日 00:00:00, 昨日 23:59:59]，
+ * 兼容历史 whereBetween 调用；新代码请直接用 TimeRange 的半开区间。
+ *
+ * @return array{0:int,1:int}
  */
 if (!function_exists("yestodayTime")) {
     function yestodayTime()
     {
-        $beginToday = mktime(0, 0, 0, date('m'), date('d') - 1, date('Y'));
-        $endToday = mktime(0, 0, 0, date('m'), date('d'), date('Y')) - 1;
+        $range = \app\common\service\TimeRange::previous('day');
 
-        return array($beginToday, $endToday);
+        return array($range[0], $range[1] - 1);
     }
 }
 
 /**
- * 获取今日起始和结束时间戳
+ * 获取今日起始和结束时间戳（闭区间兼容壳）
  *
- * @return     <type>  ( description_of_the_return_value )
+ * 内部委托 TimeRange::day()，返回 [今日 00:00:00, 今日 23:59:59]；
+ * 新代码请直接用 TimeRange 的半开区间。
+ *
+ * @return array{0:int,1:int}
  */
 if (!function_exists("dayTime")) {
     function dayTime()
     {
-        $beginToday = mktime(0, 0, 0, date('m'), date('d'), date('Y'));
-        $endToday = mktime(0, 0, 0, date('m'), date('d') + 1, date('Y')) - 1;
+        $range = \app\common\service\TimeRange::day();
 
-        return array($beginToday, $endToday);
+        return array($range[0], $range[1] - 1);
     }
 }
 
 /**
- * 获取本周时间戳
+ * 获取本周时间戳（闭区间兼容壳）
  *
- * @return     <type>  ( description_of_the_return_value )
+ * 内部委托 TimeRange::week()，周一为起点，返回 [周一 00:00:00, 周日 23:59:59]；
+ * 新代码请直接用 TimeRange 的半开区间。
+ *
+ * @return array{0:int,1:int}
  */
 if (!function_exists("weekTime")) {
     function weekTime()
     {
-        $beginThisweek = mktime(0, 0, 0, date('m'), date('d') - date('w') + 1, date('y'));
-        $endThisweek = mktime(23, 59, 59, date("m"), date("d") - date("w") + 7, date("Y"));;
+        $range = \app\common\service\TimeRange::week();
 
-        return array($beginThisweek, $endThisweek);
+        return array($range[0], $range[1] - 1);
     }
 }
 
 /**
- * 获取本月时间戳
+ * 获取本月时间戳（闭区间兼容壳）
  *
- * @return     <type>  ( description_of_the_return_value )
+ * 内部委托 TimeRange::month()，返回 [1 日 00:00:00, 月末 23:59:59]。
+ * 旧实现结束值是「月末 00:00:00」，配合 whereBetween 会漏掉月末整天，此处已修正。
+ * 新代码请直接用 TimeRange 的半开区间。
+ *
+ * @return array{0:int,1:int}
  */
 if (!function_exists("monthTime")) {
     function monthTime()
     {
-        $year = date("Y");
-        $month = date("m");
-        $allday = date("t");
-        $first_time = strtotime($year . "-" . $month . "-1");
-        $last_time = strtotime($year . "-" . $month . "-" . $allday);
+        $range = \app\common\service\TimeRange::month();
 
-        return array($first_time, $last_time);
+        return array($range[0], $range[1] - 1);
     }
 }
 

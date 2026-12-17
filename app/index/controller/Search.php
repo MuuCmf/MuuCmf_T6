@@ -32,7 +32,7 @@ class Search extends Common
                 'uid' => $uid,
                 'shopid' => $this->shopid,
                 'keyword' => $keyword,
-                'ip' => request()->ip(),
+                'ip' => client_ip(),
                 'status' => 1
             ];
             // 查询该用户是否查询过

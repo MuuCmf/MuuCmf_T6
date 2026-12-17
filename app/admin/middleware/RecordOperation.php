@@ -90,7 +90,7 @@ class RecordOperation
         Db::name('action_log')->insert([
             'action_id' => $actionId,
             'uid' => $uid,
-            'action_ip' => $request->ip(),
+            'action_ip' => client_ip($request),
             'model' => $controller,
             'record_id' => (string)$recordId,
             'remark' => sprintf(

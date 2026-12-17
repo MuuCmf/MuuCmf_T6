@@ -27,7 +27,7 @@ class ScoreLog extends Base
             $score =  Db::name('Member')->where(['uid' => $v])->value('score' . $type);
 
             $data['uid'] = $v;
-            $data['ip'] = request()->ip(1);
+            $data['ip'] = client_ip();
             $data['type'] = $type;
             $data['action'] = $action;
             $data['value'] = $value;
