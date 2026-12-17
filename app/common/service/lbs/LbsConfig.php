@@ -11,12 +11,14 @@ namespace app\common\service\lbs;
  *
  * 数组输入保持与后台 `map.lbs` 一致：
  * - enable      0/1
- * - provider    qq / baidu / 空（空表示跟随前台地图服务商）
+ * - provider    qq / baidu / amap / 空（空表示跟随前台地图服务商）
  * - server_key  服务端逆地理密钥
  * - cache_hours 逆地理缓存小时数
  *
- * 兼容旧配置：后端历史值 `tencent` 等价于 `qq`；前台地图 `amap/gaode/tencent`
- * 统一按腾讯逆地理处理（高德没有服务端逆地理适配器，但两者同为 GCJ02）。
+ * 兼容旧配置：后端历史值 `tencent` 等价于 `qq`、`gaode` 等价于 `amap`；
+ * 前台地图 `amap/gaode/tencent` 仍统一按腾讯逆地理处理（cloud 不直接决定服务商）。
+ * 高德只有显式配置 `provider=amap` 时才会走高德适配器：存量站点把前台地图设成
+ * 高德、provider 留空的组合仍走腾讯，避免升级后突然换服务商导致密钥失效。
  */
 final class LbsConfig
 {
@@ -45,12 +47,13 @@ final class LbsConfig
         $this->enabled    = $enabled;
         $this->provider   = self::normalizeProvider($provider);
         $this->serverKey  = trim($serverKey);
-        $this->cacheHours  = max(1, $cacheHours);
+        // 与 local/activity 后台表单保持一致：最少 1 小时，最多 1 年（8760 小时）
+        $this->cacheHours  = max(1, min(8760, $cacheHours));
         $this->cloud      = self::normalizeCloud($cloud);
     }
 
     /**
-     * 服务商归一化：历史值 tencent 统一为 qq
+     * 服务商归一化：历史值 tencent → qq、gaode → amap
      *
      * 单独暴露为 public，配置保存侧和测试可以复用同一套规则，避免
      * LocalConfig 与 common/Lbs 各维护一份枚举后再次漂移。
@@ -58,8 +61,14 @@ final class LbsConfig
     public static function normalizeProvider(string $provider): string
     {
         $provider = strtolower(trim($provider));
+        if ($provider === 'tencent') {
+            return 'qq';
+        }
+        if ($provider === 'gaode') {
+            return 'amap';
+        }
 
-        return $provider === 'tencent' ? 'qq' : $provider;
+        return $provider;
     }
 
     /**

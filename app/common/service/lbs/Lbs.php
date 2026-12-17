@@ -107,7 +107,7 @@ class Lbs
     /**
      * 当前配置是否具备逆地理能力
      *
-     * 服务端逆地理需要 WebService Key（腾讯）或服务端 AK（百度），
+     * 服务端逆地理需要 WebService Key（腾讯/高德）或服务端 AK（百度），
      * 与浏览器端 JS Key 不是同一个，必须由 `lbs.server_key` 单独判断。
      *
      * @param array|LbsConfig $lbs
@@ -137,15 +137,18 @@ class Lbs
             return false;
         }
 
-        return in_array(self::resolveProvider($config), ['qq', 'baidu'], true);
+        return in_array(self::resolveProvider($config), ['qq', 'baidu', 'amap'], true);
     }
 
     /**
      * 解析实际使用的服务商
      *
+     * 仅当配置里显式写了 `provider=amap` 才会走高德：前台地图是 `amap` 时
+     * `cloud` 仍按腾讯处理（见 {@see LbsConfig::normalizeCloud()}），保持存量行为不变。
+     *
      * @param array|LbsConfig $lbs   已归一化的 map.lbs 或配置对象
      * @param string          $cloud 前台地图服务商（lbs.provider 为空时跟随它）
-     * @return string qq / baidu / 空串
+     * @return string qq / baidu / amap / 空串
      */
     public static function resolveProvider($lbs, string $cloud = ''): string
     {
@@ -155,7 +158,7 @@ class Lbs
             $provider = $config->cloud();
         }
 
-        return in_array($provider, ['qq', 'baidu'], true) ? $provider : '';
+        return in_array($provider, ['qq', 'baidu', 'amap'], true) ? $provider : '';
     }
 
     /**
@@ -210,9 +213,7 @@ class Lbs
             return [];
         }
 
-        $result = $provider === 'baidu'
-            ? self::reverseBaidu($lat, $lng, $key)
-            : self::reverseTencent($lat, $lng, $key);
+        $result = self::reverseByProvider($provider, $lat, $lng, $key);
 
         // null = 网络/解析失败，不缓存；[] = 服务商明确报错，短时负缓存
         if ($result === null) {
@@ -274,9 +275,7 @@ class Lbs
             return [];
         }
 
-        $result = $provider === 'baidu'
-            ? self::geocodeBaidu($address, $city, $key)
-            : self::geocodeTencent($address, $key);
+        $result = self::geocodeByProvider($provider, $address, $city, $key);
 
         if ($result === null) {
             return [];
@@ -311,6 +310,23 @@ class Lbs
     {
         return number_format($lat, self::GRID_PRECISION, '.', '')
             . '_' . number_format($lng, self::GRID_PRECISION, '.', '');
+    }
+
+    /**
+     * 按服务商分派逆地理
+     *
+     * @return array|null null = 网络层失败（不缓存），[] = 服务商报错
+     */
+    protected static function reverseByProvider(string $provider, float $lat, float $lng, string $key): ?array
+    {
+        if ($provider === 'baidu') {
+            return self::reverseBaidu($lat, $lng, $key);
+        }
+        if ($provider === 'amap') {
+            return self::reverseAmap($lat, $lng, $key);
+        }
+
+        return self::reverseTencent($lat, $lng, $key);
     }
 
     /**
@@ -359,6 +375,57 @@ class Lbs
             'city'     => (string) ($ad['city'] ?? ''),
             'adcode'   => $adcode,
             'provider' => 'qq',
+        ];
+    }
+
+    /**
+     * 高德逆地理
+     *
+     * 高德原生 GCJ02，`location` 是「经度,纬度」（与腾讯的「纬度,经度」相反），不能照抄。
+     *
+     * @return array|null null = 网络层失败（不缓存），[] = 服务商报错
+     */
+    protected static function reverseAmap(float $lat, float $lng, string $key): ?array
+    {
+        $json = self::fetch('https://restapi.amap.com/v3/geocode/regeo', [
+            'key'      => $key,
+            'location' => $lng . ',' . $lat,
+        ]);
+
+        return $json === null ? null : self::parseAmapReverse($json);
+    }
+
+    /**
+     * 解析高德逆地理报文
+     *
+     * 高德的 `status` 是字符串 "1"/"0"；直辖市（北京/上海等）的 `city` 可能是空数组，
+     * 直接 `(string)` 转换会触发 "Array to string conversion"，统一走 amapText()。
+     *
+     * @return array{province: string, city: string, adcode: string, provider: string}|array{}
+     */
+    public static function parseAmapReverse(array $json): array
+    {
+        if ((string) ($json['status'] ?? '') !== '1') {
+            Log::record(
+                '[lbs] 高德逆地理失败 status=' . ($json['status'] ?? '') . ' info=' . ($json['info'] ?? ''),
+                'warning'
+            );
+
+            return [];
+        }
+
+        $regeo = is_array($json['regeocode'] ?? null) ? $json['regeocode'] : [];
+        $comp  = is_array($regeo['addressComponent'] ?? null) ? $regeo['addressComponent'] : [];
+        $adcode = preg_replace('/\D/', '', self::amapText($comp['adcode'] ?? ''));
+        if ($adcode === '') {
+            return [];
+        }
+
+        return [
+            'province' => self::amapText($comp['province'] ?? ''),
+            'city'     => self::amapText($comp['city'] ?? ''),
+            'adcode'   => $adcode,
+            'provider' => 'amap',
         ];
     }
 
@@ -412,6 +479,23 @@ class Lbs
     }
 
     /**
+     * 按服务商分派正向地理编码
+     *
+     * @return array|null null = 网络层失败（不缓存），[] = 服务商报错
+     */
+    protected static function geocodeByProvider(string $provider, string $address, string $city, string $key): ?array
+    {
+        if ($provider === 'baidu') {
+            return self::geocodeBaidu($address, $city, $key);
+        }
+        if ($provider === 'amap') {
+            return self::geocodeAmap($address, $city, $key);
+        }
+
+        return self::geocodeTencent($address, $key);
+    }
+
+    /**
      * 腾讯正向地理编码
      *
      * @return array|null null = 网络层失败（不缓存），[] = 服务商报错
@@ -459,6 +543,89 @@ class Lbs
             'adcode'   => preg_replace('/\D/', '', (string) ($ad['adcode'] ?? '')),
             'provider' => 'qq',
         ];
+    }
+
+    /**
+     * 高德正向地理编码
+     *
+     * `geocodes[0].location` 同样是「经度,纬度」，原生 GCJ02；省市区/ adcode 一次返回。
+     *
+     * @return array|null null = 网络层失败（不缓存），[] = 服务商报错
+     */
+    protected static function geocodeAmap(string $address, string $city, string $key): ?array
+    {
+        $query = [
+            'key'     => $key,
+            'address' => $address,
+        ];
+        if ($city !== '') {
+            $query['city'] = $city;
+        }
+        $json = self::fetch('https://restapi.amap.com/v3/geocode/geo', $query);
+
+        return $json === null ? null : self::parseGeocodeAmap($json);
+    }
+
+    /**
+     * 解析高德地理编码报文
+     *
+     * @return array{lng: float, lat: float, province: string, city: string, district: string, adcode: string, provider: string}|array{}
+     */
+    public static function parseGeocodeAmap(array $json): array
+    {
+        if ((string) ($json['status'] ?? '') !== '1') {
+            Log::record(
+                '[lbs] 高德地理编码失败 status=' . ($json['status'] ?? '') . ' info=' . ($json['info'] ?? ''),
+                'warning'
+            );
+
+            return [];
+        }
+        $geocodes = is_array($json['geocodes'] ?? null) ? $json['geocodes'] : [];
+        $first    = is_array($geocodes[0] ?? null) ? $geocodes[0] : [];
+        $loc      = self::amapText($first['location'] ?? '');
+        if ($loc === '') {
+            return [];
+        }
+        $parts = explode(',', $loc);
+        if (count($parts) !== 2) {
+            return [];
+        }
+        $lng = (float) trim($parts[0]);
+        $lat = (float) trim($parts[1]);
+        if (!GeoCoord::isValidLngLat($lng, $lat)) {
+            return [];
+        }
+
+        return [
+            'lng'      => round($lng, 7),
+            'lat'      => round($lat, 7),
+            'province' => self::amapText($first['province'] ?? ''),
+            'city'     => self::amapText($first['city'] ?? ''),
+            'district' => self::amapText($first['district'] ?? ''),
+            'adcode'   => preg_replace('/\D/', '', self::amapText($first['adcode'] ?? '')),
+            'provider' => 'amap',
+        ];
+    }
+
+    /**
+     * 高德行政区字段安全转字符串
+     *
+     * 直辖市返回的 `city` 可能是空数组，`(string)` 直接转会告警，这里统一收敛为空串，
+     * 由调用方按「市级为空则用省名兜底」的既有规则处理。
+     *
+     * @param mixed $value
+     */
+    protected static function amapText($value): string
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+        if (is_scalar($value)) {
+            return (string) $value;
+        }
+
+        return '';
     }
 
     /**
