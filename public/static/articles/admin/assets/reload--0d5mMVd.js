@@ -1,0 +1,1 @@
+import{Mr as r,fr as a}from"./ep-avatar-DfcYSmV0.js";import{r as e}from"./index-DsdX3ErJ.js";var t=e({},[["render",function(e,t){return r(),a("div")}]]);export{t as default};
