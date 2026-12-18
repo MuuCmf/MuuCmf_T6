@@ -5,6 +5,7 @@ namespace app\articles\controller\api;
 use app\common\model\History;
 use app\articles\model\ArticlesArticles as ArticlesModel;
 use app\articles\logic\Articles as ArticlesLogic;
+use app\common\service\OrderParser;
 
 class Articles extends Base
 {
@@ -27,16 +28,24 @@ class Articles extends Base
         $rows = input('rows', 20, 'intval');
         // 约束rows范围
         $rows = min($rows, 100);
-        $order_field = input('order_field', 'id', 'text');
-        $order_type = input('order_type', 'desc', 'text');
-        // 定义允许排序的字段白名单
-        $allowed_fields = ['id', 'create_time', 'update_time'];
-        $allowed_types = ['asc', 'desc'];
-        // 白名单验证
-        $order_field = in_array($order_field, $allowed_fields) ? $order_field : 'create_time';
-        $order_type = in_array($order_type, $allowed_types) ? $order_type : 'desc';
-        // 拼接排序字段
-        $order = 'sort DESC,' . $order_field . ' ' . $order_type;
+        // 排序：DIY 组件传的是 views / support（浏览量 / 点赞量），原来要么不在白名单被降级、
+        // 要么字段名与表列（view）对不上，选了等于没选；这里统一解析并兼容两种写法
+        $order = OrderParser::build(
+            input('order_field', '', 'text'),
+            input('order_type', 'desc', 'text'),
+            [
+                'id'          => '`id`',
+                'sort'        => '`sort`',
+                'create_time' => '`create_time`',
+                'update_time' => '`update_time`',
+                'views'       => '`view`',
+                'view'        => '`view`',
+                'support'     => '`support`',
+                'favorites'   => '`favorites`',
+            ],
+            'create_time',
+            '`sort` DESC'
+        );
 
         // 获取查询条件
         $map = $this->ArticlesLogic->getMap($this->shopid, $keyword, $category_id, 1);

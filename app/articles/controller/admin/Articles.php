@@ -1,12 +1,13 @@
 <?php
 namespace app\articles\controller\admin;
 
-use app\common\model\Search as SearchModel;
 use app\articles\model\ArticlesCategory as CategoryModel;
 use app\articles\logic\Category as CategoryLogic;
 use app\articles\model\ArticlesArticles as ArticlesModel;
 use app\articles\logic\Articles as ArticlesLogic;
 use app\articles\validate\Articles as ArticlesValidate;
+use app\common\service\ContentSearchIndex;
+use app\common\service\OrderParser;
 use think\exception\ValidateException;
 
 class Articles extends Admin
@@ -37,10 +38,27 @@ class Articles extends Admin
 
         // 获取查询条件
         $map = $this->ArticlesLogic->getMap($this->shopid, $keyword, $category_id, $status);
-        // 排序
-        $order_field = input('order_field', 'id', 'text');
-        $order_type = input('order_type', 'desc', 'text');
-        $order = 'sort DESC,' . $order_field . ' ' . $order_type;
+        // 排序：白名单 + 大小写归一（原来直接拼字符串，字段不存在会 1054 报错）
+        $order = OrderParser::build(
+            input('order_field', '', 'text'),
+            input('order_type', 'desc', 'text'),
+            [
+                'id'          => '`id`',
+                'sort'        => '`sort`',
+                'position'    => '`position`',
+                'create_time' => '`create_time`',
+                'update_time' => '`update_time`',
+                'view'        => '`view`',
+                'f_view'      => '`f_view`',
+                'comment'     => '`comment`',
+                'favorites'   => '`favorites`',
+                'f_favorites' => '`f_favorites`',
+                'support'     => '`support`',
+                'f_support'   => '`f_support`',
+            ],
+            'id',
+            '`sort` DESC'
+        );
         // 列表不返回 content 大字段，避免长文 HTML 全量传输拖慢列表
         $fields = 'id,shopid,title,keywords,description,category_id,cover,status,sort,position,view,f_view,comment,favorites,f_favorites,support,f_support,source,reason,author_id,create_time,update_time';
         // 获取列表
@@ -85,8 +103,8 @@ class Articles extends Admin
             $res = $this->ArticlesModel->edit($data);
 
             if($res){
-                // 写入搜索索引
-                (new SearchModel)->add($this->shopid, 'article', $res, 'article', $data['title'], $data['description'], $data['cover'] ?? '');
+                // 按文章最终状态同步索引：只有已上架(status=1)才写入，其余状态移除
+                $this->syncArticleIndex((int)$res);
                 return $this->success($title . '成功', $res, cookie('__forward__'));
             }else{
                 return $this->error($title . '失败');
@@ -137,6 +155,9 @@ class Articles extends Admin
 
         $res = $this->ArticlesModel->where('id', 'in', $ids)->update($data);
         if($res){
+            foreach ($ids as $id) {
+                $this->syncArticleIndex((int)$id, $status);
+            }
             return $this->success($title . '成功');
         }else{
             return $this->error($title . '失败');
@@ -158,6 +179,7 @@ class Articles extends Admin
             $res = $this->ArticlesModel->edit($data);
 
             if($res){
+                $this->syncArticleIndex((int)$id, $status);
                 return $this->success('操作成功');
             }else{
                 return $this->error('操作失败');
@@ -169,5 +191,33 @@ class Articles extends Admin
         $data = $this->ArticlesLogic->formatData($data);
         
         return $this->success('success', $data);
+    }
+
+    /**
+     * 按文章当前行的店铺、标题、描述、封面同步搜索索引。
+     * $status 必须传操作后的最终状态，避免编辑/审核后仍保留旧索引。
+     */
+    private function syncArticleIndex(int $id, ?int $status = null): void
+    {
+        if ($id <= 0) {
+            return;
+        }
+        $row = $this->ArticlesModel->getDataById($id);
+        if (empty($row)) {
+            return;
+        }
+        $row = is_array($row) ? $row : $row->toArray();
+        $finalStatus = $status === null ? (int)($row['status'] ?? -1) : $status;
+
+        ContentSearchIndex::sync(
+            (int)($row['shopid'] ?? $this->shopid),
+            'article',
+            $id,
+            'article',
+            $finalStatus,
+            (string)($row['title'] ?? ''),
+            (string)($row['description'] ?? ''),
+            (string)($row['cover'] ?? '')
+        );
     }
 }

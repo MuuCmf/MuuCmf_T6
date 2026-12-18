@@ -24,7 +24,7 @@ final class ContentSearchIndex
         string $description,
         string $cover = ''
     ): void {
-        if ($shopid <= 0 || $infoId <= 0) {
+        if ($infoId <= 0) {
             return;
         }
 

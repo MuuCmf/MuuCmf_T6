@@ -1,6 +1,7 @@
 <?php
 namespace app\articles\controller\admin;
 
+use app\articles\service\TaxonomyCascade;
 use app\articles\model\ArticlesCategory as CategoryModel;
 use app\articles\logic\Category as CategoryLogic;
 
@@ -105,6 +106,7 @@ class Category extends Admin
         if($status == 0){//禁用
             $data['status'] = 0;
             $title = '禁用';
+            $ids = TaxonomyCascade::category((int)$this->shopid, (array)$ids);
         }
         if($status == 1){//启用
             $data['status'] = 1;
