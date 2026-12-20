@@ -132,8 +132,16 @@ class VipCard extends Base
 
     /**
      * 获取用户可用并最优惠的VIP卡
+     *
+     * @param int      $shopid
+     * @param string   $app          应用名
+     * @param int      $uid
+     * @param int      $product_id   内容 ID
+     * @param string   $product_type 内容类型
+     * @param int|null $base_price   会员折扣计算基数（分）；为 null 时取内容自身 price。
+     *                               activity「按性别定价」需传该性别的报名价，否则 member_price 会按标准价折算。
      */
-    public function getUserAbleCard(int $shopid, string $app, int $uid, int $product_id, string $product_type)
+    public function getUserAbleCard(int $shopid, string $app, int $uid, int $product_id, string $product_type, ?int $base_price = null)
     {
         // 应用名/类型名白名单校验，防止 SQL 注入与类名注入
         if (!$this->checkAppName($app, $product_type)) {
@@ -178,6 +186,9 @@ class VipCard extends Base
         $product_data = $product_data->toArray();
         
         if (!empty($product_data)) {
+            // 会员折扣的计算基数：默认取内容自身价格；
+            // 调用方可显式传入（如 activity 按性别定价时传该性别的报名价），避免会员价按标准价折算导致展示/成交不一致
+            $base_price = $base_price === null ? intval($product_data['price']) : max(0, $base_price);
             //循环查询会员卡是否支持该产品，删除不支持的会员卡元素
             foreach ($vip_list as $key => &$val) {
 
@@ -187,7 +198,7 @@ class VipCard extends Base
                         unset($vip_list[$key]);
                     } else {
                         //根据折扣计算该会员价格
-                        $member_price = $this->calcMemberPrice($product_data['price'], $val['vip_card_info']['discount']);
+                        $member_price = $this->calcMemberPrice($base_price, $val['vip_card_info']['discount']);
                         $val['member_price'] = sprintf("%.2f", floatval($member_price / 100));
                     }
                 }else{
@@ -196,7 +207,7 @@ class VipCard extends Base
                         unset($vip_list[$key]);
                     } else {
                         //根据折扣计算该会员价格
-                        $member_price = $this->calcMemberPrice($product_data['price'], $val['vip_card_info']['discount']);
+                        $member_price = $this->calcMemberPrice($base_price, $val['vip_card_info']['discount']);
                         $val['member_price'] = sprintf("%.2f", floatval($member_price / 100));
                     }
                 }

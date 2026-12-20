@@ -202,7 +202,36 @@ class RegionDict
             }
         }
 
-        return !empty($alias[$name]) ? (string) $alias[$name] : '';
+        if (!empty($alias[$name])) {
+            return (string) $alias[$name];
+        }
+
+        // 兼容逆地理/地址库返回的带行政后缀全称：如「台湾省 + 台北市」按「台湾台北」命中
+        $shortName     = self::provinceKey($name);
+        $provinceShort = $province !== '' ? self::provinceKey($province) : '';
+        if ($provinceShort !== '' && $shortName !== '') {
+            $shortFull = $provinceShort . $shortName;
+            if (!empty($alias[$shortFull])) {
+                return (string) $alias[$shortFull];
+            }
+        }
+        if ($shortName !== '' && !empty($alias[$shortName])) {
+            return (string) $alias[$shortName];
+        }
+
+        // 港澳台 adcode 与地区树不同源且字典拆分到片区，按省级归属兜底到首个片区
+        $provinceFallback = [
+            '香港' => '6701',
+            '澳门' => '6801',
+            '台湾' => '6601',
+        ];
+        $target = $provinceShort !== '' ? $provinceShort : $shortName;
+        if (isset($provinceFallback[$target])
+            && ($provinceShort === '' || $shortName === '' || $shortName === $provinceShort)) {
+            return $provinceFallback[$target];
+        }
+
+        return '';
     }
 
     /**

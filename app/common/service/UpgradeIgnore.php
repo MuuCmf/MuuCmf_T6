@@ -32,6 +32,7 @@ class UpgradeIgnore
         '_src/',
         'data/version.ini',
         'public/favicon.ico',
+        'public/robots.txt',
     ];
 
     /**

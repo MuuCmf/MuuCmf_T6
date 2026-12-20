@@ -41,6 +41,7 @@ class Upgrade
         '_src/',
         'data/version.ini',
         'public/favicon.ico',
+        'public/robots.txt',
     ];
 
     function __construct()

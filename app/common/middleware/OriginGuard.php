@@ -29,11 +29,14 @@ class OriginGuard
 
     /**
      * @param mixed $request
+     * @param string ...$params 第一个参数可指定配置键（默认 throttle.origin_guard），
+     *                          便于某个模块用独立阈值/独立开关挂载本中间件
      * @return Response
      */
     public function handle($request, Closure $next, ...$params): Response
     {
-        $config = (array) config('throttle.origin_guard', []);
+        $configKey = (string) ($params[0] ?? 'throttle.origin_guard');
+        $config = (array) config($configKey, []);
 
         if (empty($config['enabled'])) {
             return $next($request);

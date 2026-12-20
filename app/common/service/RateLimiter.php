@@ -85,7 +85,9 @@ class RateLimiter
 
         return [
             'allowed'     => $count <= $max,
-            'count'       => $count,
+            //count 钳到上限：与通用 cache 分支口径一致（那边"超限直接 return、不再累加"，count 停在上限），
+            //否则 Redis 下拿到的是 3/2、4/2 这种读数。SliderCaptcha 用 count >= failMax 判断，钳制不影响它。
+            'count'       => min($count, $max),
             'retry_after' => $count <= $max ? 0 : max(1, $ttl),
         ];
     }
