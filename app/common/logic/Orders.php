@@ -62,6 +62,7 @@ class Orders extends Base
         'score' => '积分',
         'convert' => '兑换码',
         'password' => '密码',
+        'gender_free' => '性别价免费',
         'admin' => '后台手动设置',
         '' => '未知'
     ];
@@ -200,8 +201,8 @@ class Orders extends Base
         $data['refund_str'] = $this->_refund[$data['refund']];
         //来源渠道
         $data['channel_str'] = Channel::$_channel[$data['channel']];
-        //支付渠道
-        $data['pay_channel_str'] = $this->_pay_channel[$data['pay_channel']];
+        //支付渠道（未登记的渠道回落为「未知」，避免 PHP 8 未定义索引告警中断订单列表）
+        $data['pay_channel_str'] = $this->_pay_channel[$data['pay_channel'] ?? ''] ?? '未知';
         //买家信息
         $data['user_info'] = query_user($data['uid'], ['nickname', 'avatar', 'mobile', 'email', 'create_time']);
         if (is_array($data['user_info'])) {

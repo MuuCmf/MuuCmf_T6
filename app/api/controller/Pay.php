@@ -66,6 +66,17 @@ class Pay extends Api
                     throw new Exception('订单已取消或已关闭，无法支付');
                 }
 
+                // 支付前置业务校验：把「先到先得」的资源冲突（如预约档期）拦在扣款之前。
+                // 应用可选实现 app\{app}\service\PayGuard::assertPayable($order)，
+                // 未实现则直接跳过，不影响其它业务模块。
+                $guard_app = isset($order_data['app']) ? (string)$order_data['app'] : '';
+                if (preg_match('/^[A-Za-z][A-Za-z0-9_]*$/', $guard_app)) {
+                    $guard_class = "app\\{$guard_app}\\service\\PayGuard";
+                    if (class_exists($guard_class)) {
+                        (new $guard_class)->assertPayable($order_data);
+                    }
+                }
+
                 // 支付渠道由服务端按订单来源渠道推导：订单 channel 在下单时已确定，
                 // 不能在支付阶段被请求参数改写，否则可把 H5 订单切到小程序/APP 渠道并变更资金路由。
                 $orderChannel = (string)$order_data['channel'];

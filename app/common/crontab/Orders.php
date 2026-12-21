@@ -12,6 +12,14 @@ use think\facade\Log;
 /**
  * @title 自动取消超时未支付订单
  *
+ * 超时口径：全站统一 15 分钟（DEFAULT_TIMEOUT），不区分模块。
+ * 商城/预约/活动/课程/本地生活等所有模块的「超时未支付自动取消」都由本任务处理，
+ * 各模块不再单独注册同类计划任务（原 app\activity\crontab\OrderTimeout 已移除）。
+ * 模块差异通过 CancelService 的钩子体现：app\{模块}\service\Orders::stockRollback / notifyCancelled。
+ *
+ * 调度前提：本任务必须按分钟执行（后台默认 cycle=minute-n、minute=1）。
+ * 15 分钟口径依赖分钟级扫描，若被改成小时级，实际取消时机会滞后到 1 小时以上。
+ *
  * 与 app\api\controller\Crontab::ordersCancel() 共用 CancelService，两条入口口径一致。
  *
  * 并发与正确性：
@@ -24,10 +32,17 @@ use think\facade\Log;
  */
 class Orders
 {
-    /** 默认超时时间（秒）：24 小时 */
-    protected const DEFAULT_TIMEOUT = 86400;
+    /**
+     * 超时时间（秒）：15 分钟，全模块统一
+     *
+     * 固定常量，不读配置：全站没有该参数的后台入口，保留 config 只会造成
+     * 「能配但没人能配」的中间态。需要调整保留时长时改本常量并发版，
+     * 同时同步移动端待付款倒计时（mobile_front_end reservation my/lists.vue 的
+     * PAY_TIMEOUT_MINUTES）与各模块文案。
+     */
+    protected const DEFAULT_TIMEOUT = 900;
 
-    /** 单轮处理上限 */
+    /** 单轮处理上限（常量，不读配置；需扩容时改这里并发版） */
     protected const DEFAULT_LIMIT = 100;
 
     /** 任务锁等待时间（秒） */
@@ -69,7 +84,7 @@ class Orders
                 $stats['scanned']++;
                 try {
                     // 传取消原因，供模块侧取消通知复用（如预约侧「超时未支付，预约已自动取消」）
-                    $service->cancelUnpaid($order, '超时未支付，系统已自动取消')
+                    $service->cancelUnpaid($order, '超过15分钟未支付，系统已自动取消')
                         ? $stats['cancelled']++
                         : $stats['skipped']++;
                 } catch (\Throwable $e) {
@@ -113,19 +128,36 @@ class Orders
     /**
      * 拉取本轮待取消订单
      *
+     * 全模块同一口径（DEFAULT_TIMEOUT = 15 分钟），一次查询即可，不再按模块分段。
+     *
      * @param int $shopid
      * @return array
      */
     protected function fetchExpired(int $shopid): array
     {
-        $timeout = max(60, intval(config('order.unpaid_cancel_timeout', self::DEFAULT_TIMEOUT)));
-        $limit   = max(1, min(500, intval(config('order.unpaid_cancel_limit', self::DEFAULT_LIMIT))));
+        return $this->expiredQuery($shopid)
+            ->where('create_time', '<=', time() - self::DEFAULT_TIMEOUT)
+            ->order('id', 'asc')
+            ->limit(self::DEFAULT_LIMIT)
+            ->select()
+            ->toArray();
+    }
 
-        $query = $this->OrdersModel
-            ->field('id,order_no,uid,shopid,app,order_info_id,order_info_type,products,status,paid')
+    /**
+     * 待取消订单的基础查询（未支付 + 待付款 + 店铺范围）
+     *
+     * 不再按模块分段：所有 app 的待付款单同属一个 15 分钟口径。
+     *
+     * @param int $shopid
+     * @return \think\db\Query
+     */
+    protected function expiredQuery(int $shopid)
+    {
+        // 每次新建模型实例，避免两条查询共用同一 Query 造成条件串味
+        $query = (new OrdersModel())
+            ->field('id,order_no,uid,shopid,app,order_info_id,order_info_type,products,status,paid,create_time')
             ->where('status', CancelService::STATUS_UNPAID)
-            ->where('paid', CancelService::PAID_NO)
-            ->where('create_time', '<=', time() - $timeout);
+            ->where('paid', CancelService::PAID_NO);
 
         // 任务行 shopid=0 是全局任务（install.sql 默认注册），此时不过滤店铺以免多店漏单；
         // 显式指定店铺的任务行仍只处理该店铺
@@ -133,7 +165,7 @@ class Orders
             $query->where('shopid', $shopid);
         }
 
-        return $query->order('id', 'asc')->limit($limit)->select()->toArray();
+        return $query;
     }
 
     /**

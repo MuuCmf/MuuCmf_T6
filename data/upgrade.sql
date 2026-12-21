@@ -1332,3 +1332,14 @@ FROM (
 WHERE NOT EXISTS (SELECT 1 FROM `muucmf_menu` x WHERE x.id = m.id);
 
 
+
+-- ---------- 订单超时自动取消：全模块统一 15 分钟口径（幂等） ----------
+-- 1) 基础任务改为按分钟扫描（原 hour-n 在 15 分钟口径下最多滞后 1 小时）；
+-- 2) 活动模块的独立任务行删除（任务类 app\activity\crontab\OrderTimeout 已移除，统一由基础任务处理）。
+UPDATE `muucmf_crontab`
+SET `title` = '订单15分钟自动取消',
+    `description` = '全模块统一口径：订单下单后15分钟内未支付，系统自动取消并回补库存/释放营销占用与名额（按分钟扫描）',
+    `cycle` = 'minute-n', `day` = 0, `hour` = 0, `minute` = 1, `update_time` = UNIX_TIMESTAMP()
+WHERE `execute` = 'app\\common\\crontab\\Orders';
+
+DELETE FROM `muucmf_crontab` WHERE `execute` = 'app\\activity\\crontab\\OrderTimeout';
