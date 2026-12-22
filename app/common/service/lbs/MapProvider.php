@@ -15,8 +15,9 @@ namespace app\common\service\lbs;
  * 而且三处的回退顺序一旦不一致，同一份配置在活动页和门店页会显示不同的地图。
  * 所以读取口径统一收到这里，模块只决定「我用哪几家、缺密钥时回退给谁」。
  *
- * 本类**只读不写**，不归一配置存储结构（三模块的 CURD 表单各有历史包袱，改存储要迁移，
- * 收益不成比例）。写入侧仍然各写各的，但读取侧只有这一个入口。
+ * 读取侧只有这一个入口（{@see self::selected()} / {@see self::resolve()}）；
+ * 写入侧只提供一个「把 cloud 与 type 对齐」的小工具（{@see self::stampCloud()}），
+ * 不做整包配置结构的搬迁——三模块的 CURD 表单各有历史包袱，迁移要有数据兜底才划算。
  *
  * 与 {@see LbsConfig} 的分工：LbsConfig 管「服务端逆地理用哪家 + 服务端密钥」，
  * 本类管「浏览器端地图用哪家 + 前端密钥」。两者别名规则相同（见 normalizeProvider），
@@ -31,6 +32,15 @@ final class MapProvider
 
     /** 三家前台地图 SDK 都已适配时的完整枚举 */
     public const ALL = [self::BAIDU, self::QQ, self::AMAP];
+
+    /**
+     * 缺密钥时的默认优先级（与白名单取交集后取第一个）
+     *
+     * 高德排在最前：高德 URI 不带 Key 也能出图，百度 marker 页缺 ak 会直接报错。
+     * 所以「什么都没配」时优先给高德，至少能看见点；activity 的白名单里没有高德，
+     * 交集后自然落到百度。
+     */
+    private const DEFAULT_PRIORITY = [self::AMAP, self::BAIDU, self::QQ];
 
     /** 别名 → 标准值：中文与历史英文都要认，否则后台换一个写法就掉回默认服务商 */
     private const ALIASES = [
@@ -102,6 +112,82 @@ final class MapProvider
     public static function selected(array $map): string
     {
         return self::normalizeProvider(self::str($map['cloud'] ?? $map['type'] ?? ''));
+    }
+
+    /**
+     * 该模块「什么都没配」时应该落到的服务商
+     *
+     * 一个模块只允许有一个默认值：reservation 曾出现「配置为空 → qq / 配置有行但没选 → baidu」
+     * 两套默认，同一个函数返回两种结果，后台表单与前台落地页因此对不上。
+     * 现在默认值由白名单推导（{@see self::DEFAULT_PRIORITY} 与 `$allowed` 求交取首个），
+     * 模块配置只引用本方法，不再各自写死服务商名。
+     *
+     * @param string[] $allowed 该模块允许的服务商（与 {@see self::normalize()} 同一份白名单）
+     * @return string 白名单为空时退回 baidu（不应发生，兜底避免返回空串）
+     */
+    public static function defaultFor(array $allowed): string
+    {
+        foreach (self::DEFAULT_PRIORITY as $provider) {
+            if (in_array($provider, $allowed, true)) {
+                return $provider;
+            }
+        }
+
+        return self::BAIDU;
+    }
+
+    /**
+     * 配置里「当前生效」的服务商（模块读取配置的唯一写法）
+     *
+     * = 选定值（cloud/type 都认）→ 别名归一 → 白名单收敛 → 未配置落模块默认值。
+     * 模块调用方只需给出自己的白名单，不要自己写 `$map['cloud'] ?? 'baidu'`：
+     * 那种写法会把「配了 amap 但模块不支持高德」当成高德用，也会漏掉别名与脏值。
+     *
+     * @param array    $map     模块配置里的 map 节点
+     * @param string[] $allowed 该模块允许的服务商（与 {@see self::normalize()} 同一份白名单）
+     */
+    public static function resolve(array $map, array $allowed = self::ALL): string
+    {
+        return self::normalize(self::selected($map), $allowed, self::defaultFor($allowed));
+    }
+
+    /**
+     * 写入配置时把 `cloud` 与 `type` 对齐（`cloud` 是真值，`type` 是历史镜像）
+     *
+     * 存在的理由：local 的存量数据与老表单只有 `type`，而活动、预约只认 `cloud`。
+     * 保存时同时写两份，老后台（仍读 type）与新代码（只读 cloud）看到的是同一家；
+     * 下一轮读配置时 {@see self::resolve()} 只信 cloud，type 不再参与判定。
+     *
+     * @param array    $map     待落库的 map 节点
+     * @param string[] $allowed 该模块允许的服务商（决定脏值/空值的兜底）
+     * @return array 已写入 cloud 与 type 的 map 节点，其余键原样保留
+     */
+    public static function stampCloud(array $map, array $allowed = self::ALL): array
+    {
+        // 老表单只提交 type：先提升成 cloud，否则同一行里残留的旧 cloud 会盖掉本次选择
+        $map = self::promoteType($map);
+        $cloud = self::resolve($map, $allowed);
+        $map['cloud'] = $cloud;
+        $map['type']  = $cloud;
+
+        return $map;
+    }
+
+    /**
+     * 把只有 `type` 的历史配置提升成 `cloud`（`cloud` 已存在时不动）
+     *
+     * 必须在「合并默认值」之前调用：默认结构里 cloud 有值，先合并再提升的话，
+     * 存量行（只有 type=qq）会被默认 cloud 顶掉，后台一开配置页就把服务商改成默认那家。
+     *
+     * @param array $map 原始/待提交的 map 节点
+     */
+    public static function promoteType(array $map): array
+    {
+        if (self::str($map['cloud'] ?? '') === '' && self::str($map['type'] ?? '') !== '') {
+            $map['cloud'] = $map['type'];
+        }
+
+        return $map;
     }
 
     /**

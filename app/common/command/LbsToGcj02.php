@@ -135,9 +135,19 @@ class LbsToGcj02 extends Command
             $output->writeln('');
         }
 
-        $output->writeln('<comment>提醒：坐标为「无坐标 / 非法坐标」的记录本命令不动（没有可信位置）。'
-            . 'activity 与 local 迁移后请再跑各自的 lbs-backfill 补 city_code；'
-            . 'reservation 请执行 info/upgrade.sql 第 11 段删除 point_coord 列。</comment>');
+        // 收尾提醒按库的真实状态拼：列已经删掉就别再让人"去执行第 11 段"
+        $tail = '<comment>提醒：坐标为「无坐标 / 非法坐标」的记录本命令不动（没有可信位置）。'
+            . 'activity 与 local 迁移后请再跑各自的 lbs-backfill 补 city_code';
+        try {
+            $rsvTable  = Db::name('reservation_store')->getTable();
+            $rsvHasCol = $this->tableExists($rsvTable) && $this->columnExists($rsvTable, 'point_coord');
+        } catch (\Throwable $e) {
+            $rsvHasCol = false;
+        }
+        $tail .= $rsvHasCol
+            ? '；reservation 请执行 info/upgrade.sql 第 11 段删除 point_coord 列。</comment>'
+            : '；reservation 的 point_coord 列已删除（≥1.3.0），无需再执行删列脚本。</comment>';
+        $output->writeln($tail);
 
         return $failed > 0 ? 1 : 0;
     }
@@ -179,6 +189,7 @@ class LbsToGcj02 extends Command
         $evidence = 0;    // 有证据（坐标偏差 / 来源标记）
         $assumed  = 0;    // 靠 --assume-legacy 判定
         $kept     = 0;    // 已是 GCJ02
+        $undecided = 0;   // 无任何证据可判（reservation 删列后即如此）
         $skipped  = [];   // 放弃原因 => 条数
         $printed  = 0;
 
@@ -232,6 +243,13 @@ class LbsToGcj02 extends Command
                 if ($opt['assumeLegacy']) {
                     $plan[$row['id']] = CoordAudit::repairLegacyBd09($point);
                     $assumed++;
+                    continue;
+                }
+                // reservation 没有 lat/lng，标记列删掉之后连"自洽"都无从谈起：
+                // 这种行不能记成「已是 GCJ02」，否则输出会给人"检查过、没问题"的错觉
+                if (!$conf['has_latlng']) {
+                    $undecided++;
+                    $this->trace($output, $label, $row, '无来源标记列也无 lat/lng，无法判定坐标系', $show, $printed);
                     continue;
                 }
                 $kept++;
@@ -289,6 +307,9 @@ class LbsToGcj02 extends Command
         $summary = '扫描 ' . count($rows) . ' 条：待换算 ' . $total
             . '（证据 ' . $evidence . ($assumed > 0 ? ' + 断言 ' . $assumed : '') . '）'
             . ' · 已是 GCJ02 ' . $kept;
+        if ($undecided > 0) {
+            $summary .= ' · 无法判定 ' . $undecided;
+        }
         foreach ($skipped as $reason => $count) {
             $summary .= ' · ' . $reason . ' ' . $count;
         }
@@ -306,6 +327,11 @@ class LbsToGcj02 extends Command
         if ($total === 0 && $kept > 0 && !$opt['assumeLegacy']) {
             $output->writeln($label . ' <comment>没有可判定的老口径记录。若确认整批 point 来自百度选点'
                 . '（自洽但整体偏 600~950m），加 --assume-legacy 强制换算</comment>');
+        }
+        if ($undecided > 0) {
+            $output->writeln($label . ' <comment>有 ' . $undecided . ' 条「无法判定」：这个模块既没有 `point_coord` 标记列、'
+                . '也没有 `lat/lng` 可对照，命令无从判断口径（reservation 自 1.3.0 起删列后即如此）。'
+                . '确认整批来自百度时代就加 --assume-legacy；更稳妥的做法是后台「按地址校准定位」逐店重取</comment>');
         }
         if ($bakTable !== '') {
             // 回滚语句按模块真实列拼：reservation 没有 lat/lng，套用活动那版会直接语法错
