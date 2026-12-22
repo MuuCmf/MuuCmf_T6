@@ -10,6 +10,7 @@ return [
         'gateway:im' => 'app\im\command\GatewayWorker',
         'refund:reconcile' => 'app\common\command\RefundReconcile',
         'action:archive' => 'app\common\command\ActionLogArchive',
+        'lbs:to-gcj02' => 'app\common\command\LbsToGcj02',
         'aikf:offline-stale' => 'app\aikf\command\OfflineStale',
         'aikf:session-reap' => 'app\aikf\command\SessionReap',
         'trace:consistency' => 'app\trace\command\Consistency',
@@ -18,5 +19,6 @@ return [
         'activity:lbs-backfill' => 'app\activity\command\LbsBackfill',
         'activity:lbs-coord-check' => 'app\activity\command\LbsCoordCheck',
         'local:lbs-backfill' => 'app\local\command\LbsBackfill',
+        'local:lbs-check' => 'app\local\command\LbsCheck',
     ],
 ];

@@ -83,15 +83,17 @@ class Lbs
     }
 
     /**
-     * 从 `point` 解析坐标并反算为 GCJ02（兼容 activity 既有调用点）
+     * 从 `point` 解析出 GCJ02 坐标（兼容 activity 既有调用点）
      *
-     * @param mixed $point 形如 "119.600000,39.900000"（BD09）
-     * @param bool  $isBd09 输入是否为 BD09；存量高德/腾讯数据传 false
+     * 与 {@see GeoCoord::latLngOfPoint()} 等价：新口径下 `point` 就是 GCJ02，
+     * 这里不做任何坐标系换算。方法名保留是为了减少调用点改动，**不要再传坐标系参数**。
+     *
+     * @param mixed $point 形如 "119.600000,39.900000"（GCJ02）
      * @return array{lat: float|null, lng: float|null}
      */
-    public static function resolveCoordinate($point, bool $isBd09 = true): array
+    public static function resolveCoordinate($point): array
     {
-        return GeoCoord::resolveCoordinate($point, $isBd09);
+        return GeoCoord::latLngOfPoint($point);
     }
 
     /**
@@ -492,20 +494,30 @@ class Lbs
             return self::geocodeAmap($address, $city, $key);
         }
 
-        return self::geocodeTencent($address, $key);
+        return self::geocodeTencent($address, $city, $key);
     }
 
     /**
      * 腾讯正向地理编码
      *
+     * 必须带城市限定：腾讯按地址文本全国范围匹配，"人民路 1 号"这类地址在多个城市都存在，
+     * 不限城市时可能解析到几百公里外的同名路（坐标本身合法，但与门店实际位置不符，
+     * 比缺失更难发现）。`region` 传城市名、`region_fix=1` 表示只在指定城市内取结果。
+     *
      * @return array|null null = 网络层失败（不缓存），[] = 服务商报错
      */
-    protected static function geocodeTencent(string $address, string $key): ?array
+    protected static function geocodeTencent(string $address, string $city, string $key): ?array
     {
-        $json = self::fetch('https://apis.map.qq.com/ws/geocoder/v1/', [
+        $query = [
             'address' => $address,
             'key'     => $key,
-        ]);
+        ];
+        // 城市未知时不能传 region_fix：会把结果硬限制在一个空城市里，永远取不到坐标
+        if ($city !== '') {
+            $query['region']     = $city;
+            $query['region_fix'] = 1;
+        }
+        $json = self::fetch('https://apis.map.qq.com/ws/geocoder/v1/', $query);
 
         return $json === null ? null : self::parseGeocodeTencent($json);
     }

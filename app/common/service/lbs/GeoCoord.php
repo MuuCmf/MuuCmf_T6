@@ -8,9 +8,14 @@ namespace app\common\service\lbs;
  * 只做"坐标解析 / 坐标系换算 / 距离 / 边界框"这类无 IO 的运算，便于脱离数据库与外网单测。
  * 外呼（逆地理、地理编码）在 {@see Lbs}，缓存与限流也在那边。
  *
- * 全站坐标口径（activity / local 共用）：
- *   point  恒为 BD09（百度），前端地图选点直接产出，入库字符串形如 "119.600000,39.900000"；
- *   lat/lng 恒为 GCJ02，由 point 反算写入，用于距离计算与手机导航。
+ * 全站坐标口径（activity / local / reservation 统一）：
+ *   point   恒为 GCJ02（国测局/"火星坐标"），入库字符串形如 "119.600000,39.900000"；
+ *   lat/lng 恒为 GCJ02 派生列，由 point 解析写入，用于距离计算、城市归属与手机导航。
+ *
+ * 为什么不再是 BD09：百度是唯一吃 BD09 的一家，腾讯/高德/微信小程序/微信 JSSDK
+ * 全部吃 GCJ02。此前 point 存 BD09 等于让"多数派"每次都要换算一次，而换算点越多
+ * 越容易只改一处（三份数据漂移的根源）。现在 BD09 只在「给百度底图渲染」时由服务端
+ * 临时算一次（见 {@see self::bd09PointOf()}），入库数据里不存在 BD09。
  *
  * 换算公式与 admin_front_end/src/shared/utils/coordinate.ts 完全一致（近似公式，误差米级）。
  */
@@ -108,27 +113,79 @@ final class GeoCoord
     }
 
     /**
-     * 从 `point` 解析坐标并按目标口径返回 GCJ02
+     * 从 `point` 解析出 GCJ02 坐标
      *
-     * @param mixed $point  "经度,纬度"
-     * @param bool  $isBd09 true=输入是 BD09（默认，与入库口径一致）；false=输入已是 GCJ02（存量高德/腾讯数据）
-     * @return array{lat: float|null, lng: float|null} 与 activity Lbs::resolveCoordinate 返回结构一致
+     * 新口径下 `point` 本身就是 GCJ02，所以这里只做解析与 7 位取整，**不做任何换算**。
+     * 需要给百度底图渲染时用 {@see self::bd09PointOf()}，不要在这里引入分支：
+     * 一旦本方法带坐标系参数，调用点就会各自传默认值，等于把口径问题重新摊回各处。
+     *
+     * @param mixed $point "经度,纬度"（GCJ02）
+     * @return array{lat: float|null, lng: float|null} 非法/空值返回双 null
      */
-    public static function resolveCoordinate($point, bool $isBd09 = true): array
+    public static function latLngOfPoint($point): array
     {
         $empty = ['lat' => null, 'lng' => null];
         $parsed = self::parsePoint($point);
         if ($parsed === null) {
             return $empty;
         }
-        $gcj = $isBd09
-            ? self::bd09ToGcj02($parsed['lng'], $parsed['lat'])
-            : ['lng' => $parsed['lng'], 'lat' => $parsed['lat']];
 
         return [
-            'lat' => round($gcj['lat'], 7),
-            'lng' => round($gcj['lng'], 7),
+            'lat' => round($parsed['lat'], 7),
+            'lng' => round($parsed['lng'], 7),
         ];
+    }
+
+    /**
+     * GCJ02 坐标 → 入库 `point` 字符串
+     *
+     * @param float $lat 纬度
+     * @param float $lng 经度
+     */
+    public static function pointOfGcj(float $lat, float $lng): string
+    {
+        return self::formatPoint($lng, $lat);
+    }
+
+    /**
+     * GCJ02 的 `point` → 百度底图用的 BD09 `point` 字符串
+     *
+     * 只给 `MapProvider::view()` 这类"渲染前一步"用：BD09 是唯一的例外口径，
+     * 且只存在于出参里，不落库。
+     *
+     * @param mixed $point "经度,纬度"（GCJ02）
+     * @return string 空串表示坐标非法
+     */
+    public static function bd09PointOf($point): string
+    {
+        $parsed = self::parsePoint($point);
+        if ($parsed === null) {
+            return '';
+        }
+        $bd = self::gcj02ToBd09($parsed['lng'], $parsed['lat']);
+
+        return self::formatPoint($bd['lng'], $bd['lat']);
+    }
+
+    /**
+     * 把「其实是 BD09」的 `point` 纠成 GCJ02 `point`
+     *
+     * 只用于两类场景：迁移历史数据（`lbs:to-gcj02`）、`--legacy` 修"选点组件当年直存 BD09"的记录。
+     * 调用方必须先有证据（偏差达 600~950m，或已知该批数据来自百度选点），
+     * 猜错会把偏移放大一倍。
+     *
+     * @param mixed $point "经度,纬度"（实际是 BD09）
+     * @return string 空串表示坐标非法
+     */
+    public static function gcjPointOfBd09($point): string
+    {
+        $parsed = self::parsePoint($point);
+        if ($parsed === null) {
+            return '';
+        }
+        $gcj = self::bd09ToGcj02($parsed['lng'], $parsed['lat']);
+
+        return self::formatPoint($gcj['lng'], $gcj['lat']);
     }
 
     /**
@@ -143,10 +200,10 @@ final class GeoCoord
      * 入库前的坐标清洗：非法/半 0/越界一律收敛为空串，合法值统一成 6 位小数
      *
      * 前端、第三方对接、SQL 修数都可能把 "0,0"、"116.4,0"、乱码塞进 point。
-     * 以前这些值会原样入库（只把 lat/lng 置 NULL），C 端拿到后 `bd09→gcj02` 一算
-     * 就落到几内亚湾，表现为"打开地图定位完全不对"；这里在写库前统一拦掉。
+     * 这些值一旦入库，C 端导航会落到几内亚湾，表现为"打开地图定位完全不对"；
+     * 这里在写库前统一拦掉。
      *
-     * @param mixed $point "经度,纬度"（BD09）
+     * @param mixed $point "经度,纬度"（GCJ02）
      * @return string 可用坐标返回规范化字符串，否则空串
      */
     public static function normalizePoint($point): string
@@ -157,16 +214,6 @@ final class GeoCoord
         }
 
         return self::formatPoint($parsed['lng'], $parsed['lat']);
-    }
-
-    /**
-     * GCJ02 坐标 → 入库 `point` 字符串（BD09）
-     */
-    public static function toPoint(float $lat, float $lng): string
-    {
-        $bd = self::gcj02ToBd09($lng, $lat);
-
-        return self::formatPoint($bd['lng'], $bd['lat']);
     }
 
     /**

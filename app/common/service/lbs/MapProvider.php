@@ -113,9 +113,11 @@ final class MapProvider
     }
 
     /**
-     * 该服务商对应的坐标系
+     * 该服务商对应的坐标系（**SDK 消费侧**的坐标系，不是入库口径）
      *
-     * 百度是 BD09，腾讯与高德都是 GCJ02。详情页渲染、选点回写都要靠它决定换算方向。
+     * 百度是 BD09，腾讯与高德都是 GCJ02。入库 `point` 恒 GCJ02，
+     * 所以这里只用于决定「渲染前要不要额外给百度算一份 BD09」，
+     * 不再参与写库换算（见 {@see self::view()}）。
      *
      * @return string bd09 / gcj02
      */
@@ -225,20 +227,18 @@ final class MapProvider
     /**
      * 详情页地图参数（模板一次渲染，前端不再做换算）
      *
-     * 输出的是「服务商 + 密钥 + SDK 地址 + 两套坐标」，前端只负责按 provider 建图：
-     * 百度吃 BD09（point 原值），腾讯/高德吃 GCJ02（由 point 反算）。
-     * 换算只发生在服务端一处，PC、小程序、后台选点才能对着同一个物理点。
+     * 入参 `point` 恒为 GCJ02（全站统一口径），出参给出「服务商 + 密钥 + SDK 地址 + 两种表示」：
+     *   - `lat` / `lng`：GCJ02，腾讯/高德 SDK 用；
+     *   - `bd09`：由 `point` 临时换算的 BD09，**只给百度 SDK 用**，不落库。
+     * 换算只发生在服务端这一处，PC、小程序、后台选点才能对着同一个物理点。
      *
-     * @param mixed    $point      入库坐标 "经度,纬度"（原样回显给前端，不改变口径）
-     * @param array    $map        模块配置里的 map 节点
-     * @param string[] $allowed    允许的服务商，顺序即回退优先级
-     * @param string   $pointCoord $point 的坐标系：bd09（默认，activity/local 口径）
-     *                             或 gcj02（reservation 有 point_coord 列，point 存服务商原生坐标，
-     *                             此时 lat/lng 直接用 point，不再做一次 BD09→GCJ02 换算）
+     * @param mixed    $point   入库坐标 "经度,纬度"（GCJ02）
+     * @param array    $map     模块配置里的 map 节点
+     * @param string[] $allowed 允许的服务商，顺序即回退优先级
      * @return array{ready: bool, provider: string, key: string, sdk: string, security: string,
-     *               coordinate: string, point: string, lat: string, lng: string}
+     *               coordinate: string, point: string, lat: string, lng: string, bd09: string}
      */
-    public static function view($point, array $map, array $allowed = self::ALL, string $pointCoord = 'bd09'): array
+    public static function view($point, array $map, array $allowed = self::ALL): array
     {
         $view = [
             'ready'      => false,
@@ -250,6 +250,7 @@ final class MapProvider
             'point'      => '',
             'lat'        => '',
             'lng'        => '',
+            'bd09'       => '',
         ];
 
         $parsed = GeoCoord::parsePoint(is_string($point) ? trim($point) : $point);
@@ -263,8 +264,6 @@ final class MapProvider
             return $view;
         }
 
-        $gcj = GeoCoord::resolveCoordinate($point, strtolower($pointCoord) !== 'gcj02');
-
         $view['ready']      = true;
         $view['provider']   = $provider;
         $view['key']        = self::key($map, $provider);
@@ -272,8 +271,10 @@ final class MapProvider
         $view['security']   = $provider === self::AMAP ? self::securityCode($map) : '';
         $view['coordinate'] = self::coordinate($provider);
         $view['point']      = GeoCoord::formatPoint($parsed['lng'], $parsed['lat']);
-        $view['lat']        = (string) $gcj['lat'];
-        $view['lng']        = (string) $gcj['lng'];
+        $view['lat']        = (string) round($parsed['lat'], 7);
+        $view['lng']        = (string) round($parsed['lng'], 7);
+        // 百度是唯一吃 BD09 的一家：出参里额外给一份，模板/JS 直接取，前端不做换算
+        $view['bd09']       = GeoCoord::bd09PointOf($view['point']);
 
         return $view;
     }
