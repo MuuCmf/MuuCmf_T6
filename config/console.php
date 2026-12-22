@@ -13,7 +13,10 @@ return [
         'aikf:offline-stale' => 'app\aikf\command\OfflineStale',
         'aikf:session-reap' => 'app\aikf\command\SessionReap',
         'trace:consistency' => 'app\trace\command\Consistency',
+        'trace:archive' => 'app\trace\command\TraceArchive',
+        'trace:clear-schema-cache' => 'app\trace\command\TraceClearSchemaCache',
         'activity:lbs-backfill' => 'app\activity\command\LbsBackfill',
+        'activity:lbs-coord-check' => 'app\activity\command\LbsCoordCheck',
         'local:lbs-backfill' => 'app\local\command\LbsBackfill',
     ],
 ];

@@ -55,31 +55,27 @@ final class LbsConfig
     /**
      * 服务商归一化：历史值 tencent → qq、gaode → amap
      *
-     * 单独暴露为 public，配置保存侧和测试可以复用同一套规则，避免
-     * LocalConfig 与 common/Lbs 各维护一份枚举后再次漂移。
+     * 别名表只有一份，放在 {@see MapProvider::normalizeProvider()}：服务端逆地理与前台地图
+     * 认的是同一批历史写法，分开维护必然漂移（曾出现 Lbs 认 tencent、选点不认的情况）。
      */
     public static function normalizeProvider(string $provider): string
     {
-        $provider = strtolower(trim($provider));
-        if ($provider === 'tencent') {
-            return 'qq';
-        }
-        if ($provider === 'gaode') {
-            return 'amap';
-        }
-
-        return $provider;
+        return MapProvider::normalizeProvider($provider);
     }
 
     /**
-     * 前台地图服务商归一化
+     * 前台地图服务商归一化（**逆地理口径**，与前台地图口径不同）
      *
      * 高德/腾讯都是 GCJ02，但服务端只有腾讯/百度逆地理适配器：
      * amap/gaode/tencent 都按腾讯处理，百度保持百度。
+     *
+     * 注意别和 {@see MapProvider::normalize()} 混用：那边是「浏览器端要加载哪家 SDK」，
+     * 高德必须保留为 amap（否则前台会去加载腾讯 SDK）；这里是「服务端调哪家逆地理接口」，
+     * 没有高德适配器，所以落回腾讯。
      */
     public static function normalizeCloud(string $cloud): string
     {
-        $cloud = strtolower(trim($cloud));
+        $cloud = self::normalizeProvider($cloud);
 
         return in_array($cloud, ['amap', 'gaode', 'tencent'], true) ? 'qq' : $cloud;
     }

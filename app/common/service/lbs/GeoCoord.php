@@ -140,6 +140,26 @@ final class GeoCoord
     }
 
     /**
+     * 入库前的坐标清洗：非法/半 0/越界一律收敛为空串，合法值统一成 6 位小数
+     *
+     * 前端、第三方对接、SQL 修数都可能把 "0,0"、"116.4,0"、乱码塞进 point。
+     * 以前这些值会原样入库（只把 lat/lng 置 NULL），C 端拿到后 `bd09→gcj02` 一算
+     * 就落到几内亚湾，表现为"打开地图定位完全不对"；这里在写库前统一拦掉。
+     *
+     * @param mixed $point "经度,纬度"（BD09）
+     * @return string 可用坐标返回规范化字符串，否则空串
+     */
+    public static function normalizePoint($point): string
+    {
+        $parsed = self::parsePoint(is_string($point) ? trim($point) : $point);
+        if ($parsed === null) {
+            return '';
+        }
+
+        return self::formatPoint($parsed['lng'], $parsed['lat']);
+    }
+
+    /**
      * GCJ02 坐标 → 入库 `point` 字符串（BD09）
      */
     public static function toPoint(float $lat, float $lng): string
