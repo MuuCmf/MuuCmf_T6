@@ -225,9 +225,9 @@ class Orders extends Api
         $link = $order_data['products']['link'] ?? [];
         $return_url = '';
         if (($order_data['order_info_type'] ?? '') == 'vipcard' && !empty($link['param'])) {
-            $return_url = url('ucenter/Vip/detail', $link['param']);
+            $return_url = (string) url('ucenter/Vip/detail', $link['param']);
         } elseif (!empty($link['url']) && !empty($order_data['app'])) {
-            $return_url = url($order_data['app'] . '/' . $link['url'], $link['param'] ?? []);
+            $return_url = (string) url($order_data['app'] . '/' . $link['url'], $link['param'] ?? []);
         }
 
         // 售后进度以售后单为事实来源：orders.refund 在拒绝/关闭后会回置 0，仅靠订单字段无法展示

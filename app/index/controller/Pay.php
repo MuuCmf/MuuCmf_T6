@@ -29,7 +29,7 @@ class Pay extends Common
         View::assign('order_data', $order_data);
         // 二维码路径
         $code_url = input('code_url', '', 'text');
-        $code_url = url('api/qrcode/create', ['url' => $code_url]);
+        $code_url = (string) url('api/qrcode/create', ['url' => $code_url]);
         View::assign('code_url', $code_url);
 
         // 输出模板

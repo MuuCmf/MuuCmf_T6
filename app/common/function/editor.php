@@ -5,7 +5,7 @@
  */
 function ueditor($id = 'myeditor', $name = 'content', $default='', $config='', $style='')
 {
-    $url = url("api/file/ueditor");
+    $url = (string) url("api/file/ueditor");
 
     if($config == 'mini'){
         $config = "

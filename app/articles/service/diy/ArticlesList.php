@@ -58,9 +58,9 @@ class ArticlesList
     {
         return [
             // 列表接口
-            'list' => url('articles/api.Articles/lists'),
+            'list' => (string) url('articles/api.Articles/lists'),
             // 分类接口
-            'category' => url('articles/api.Category/tree')
+            'category' => (string) url('articles/api.Category/tree')
         ];
     }
 

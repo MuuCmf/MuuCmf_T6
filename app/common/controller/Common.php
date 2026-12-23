@@ -244,7 +244,7 @@ class Common extends Base
         View::assign('open_quick_login', $open_quick_login);
         $register_switch = config('system.USER_REG_SWITCH');
         View::assign('register_switch', $register_switch);
-        $login_url = url('ucenter/Common/login');
+        $login_url = (string) url('ucenter/Common/login');
         View::assign('login_url', $login_url);
     }
 

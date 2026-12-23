@@ -17,7 +17,7 @@ if (!function_exists('single_image_upload')) {
         $image_path = get_attachment_src($image);
         $upload_picture = '上传图片';
         $delete_picture = '删除';
-        $api = url('api/file/upload', ['enforce' => $enforce]);
+        $api = (string) url('api/file/upload', ['enforce' => $enforce]);
 
         $name = preg_replace('/\[.*?\]/', '', $name);
         // 图片路径来自数据库/用户上传，进入 img src、data-id 与 input value 前必须转义
@@ -148,7 +148,7 @@ if (!function_exists('multi_image_upload')) {
         $delete_picture = '删除';
         $picture_exists = '该图片已存在';
         $limit_exceed = '超过图片限制';
-        $api = url('api/file/upload', ['enforce' => $enforce]);
+        $api = (string) url('api/file/upload', ['enforce' => $enforce]);
 
         $html = '';
         $html .= '
@@ -273,9 +273,9 @@ if (!function_exists('single_audio_upload')) {
         $html .= <<<EOF
             <div class="progress-box"></div>
         EOF;
-        $sign_api = url('api/vod/sign');
+        $sign_api = (string) url('api/vod/sign');
         // 写入附件表接口
-        $attachment_api = url('api/file/attachment');
+        $attachment_api = (string) url('api/file/attachment');
 
 
         if ($input == false) {
@@ -346,7 +346,7 @@ if (!function_exists('single_audio_upload')) {
             }
         } else {
             // 本地或云存储的方式上传
-            $api = url('api/file/upload', ['enforce' => $enforce]);
+            $api = (string) url('api/file/upload', ['enforce' => $enforce]);
             $html .= <<<EOF
             <script>
                 $(function () {
@@ -441,7 +441,7 @@ if (!function_exists('single_video_upload')) {
         // 获取视频地址
         $video_path = get_attachment_src($video);
 
-        $api = url('api/file/upload', ['enforce' => $enforce]);
+        $api = (string) url('api/file/upload', ['enforce' => $enforce]);
         // 获取是否启用云点播
         $vod_driver = config('extend.VOD_UPLOAD_DRIVER');
         // html 结构体
@@ -451,9 +451,9 @@ if (!function_exists('single_video_upload')) {
         $html .= <<<EOF
             <div class="progress-box"></div>
         EOF;
-        $sign_api = url('api/vod/sign');
+        $sign_api = (string) url('api/vod/sign');
         // 写入附件表接口
-        $attachment_api = url('api/file/attachment');
+        $attachment_api = (string) url('api/file/attachment');
         // 显示输入框
         if ($input == true) {
             if ($vod_driver == 'tencent' && $enforce == 'auto') {
@@ -613,7 +613,7 @@ if (!function_exists('single_file_upload')) {
     {
         $upload = '上传文件';
         $delete = '删除';
-        $api = url('api/file/upload', ['enforce' => $enforce]);
+        $api = (string) url('api/file/upload', ['enforce' => $enforce]);
         //兼容name数组形式
         $name = preg_replace('/\[.*?\]/', '', $name);
         $html = <<<EOF

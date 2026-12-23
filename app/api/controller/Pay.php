@@ -183,7 +183,7 @@ class Pay extends Api
                     // 初始返回url
                     $return_url = '';
                     if (isset($result_pay['code_url'])) {
-                        $return_url = url('index/pay/weixin', ['order_no' => $order_no, 'code_url' => $result_pay['code_url']]);
+                        $return_url = (string) url('index/pay/weixin', ['order_no' => $order_no, 'code_url' => $result_pay['code_url']]);
                     }
                 }
                 // 抖音小程序支付

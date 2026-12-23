@@ -57,7 +57,7 @@ class BaiduMiniprogram extends Admin
             ])->find();
 
             // 设置回调地址
-            $callback_url = url('api/baidu/callback', ['shopid'=>$this->shopid], false, true);
+            $callback_url = (string) url('api/baidu/callback', ['shopid'=>$this->shopid], false, true);
             $config['callback'] = (string)$callback_url;
             
             // json response

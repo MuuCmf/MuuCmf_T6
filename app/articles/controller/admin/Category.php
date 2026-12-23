@@ -58,9 +58,9 @@ class Category extends Admin
 
             if ($res) {
                 if(!empty($data['pid'])){
-                    $url = url('lists', ['pid' => $data['pid']]);
+                    $url = (string) url('lists', ['pid' => $data['pid']]);
                 }else{
-                    $url = url('lists');
+                    $url = (string) url('lists');
                 }
                 
                 return $this->success($title.'成功','', $url);

@@ -91,7 +91,7 @@ class Search extends Common
                     return "<strong>{$match[0]}</strong>"; // 使用引号引起匹配的值
                 }, $val['content']['description']);
 
-                $val['url'] = url($val['app'] . '/' . $val['info_type'] . '/detail', ['id' => $val['info_id']]);
+                $val['url'] = (string) url($val['app'] . '/' . $val['info_type'] . '/detail', ['id' => $val['info_id']]);
             }
             unset($val);
         }

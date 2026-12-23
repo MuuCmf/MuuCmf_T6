@@ -377,11 +377,11 @@ if (!function_exists('get_nav_url')) {
                 return $url;
                 break;
             case strpos($url, '/') !== false:
-                $url = url($url);
+                $url = (string) url($url);
                 return $url;
                 break;
             default:
-                $url = url($url . '/index/index');
+                $url = (string) url($url . '/index/index');
                 return $url;
                 break;
         }

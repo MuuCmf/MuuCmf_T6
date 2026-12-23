@@ -54,12 +54,14 @@ class LbsToGcj02 extends Command
         'activity'    => ['table' => 'activity_activity', 'has_latlng' => true,  'coord_col' => false, 'live' => '`status` <> -3'],
         'local'       => ['table' => 'local_store',       'has_latlng' => true,  'coord_col' => false, 'live' => '`status` <> -1'],
         'reservation' => ['table' => 'reservation_store', 'has_latlng' => false, 'coord_col' => true,  'live' => '1 = 1'],
+        // classroom 历史只接过百度选点且此前没有 lat/lng 派生列，存量 point 可判定为老 BD09
+        'classroom'   => ['table' => 'classroom_offline', 'has_latlng' => true,  'coord_col' => false, 'live' => '`delete_time` = 0 AND `status` <> -3', 'legacy_default' => true],
     ];
 
     protected function configure()
     {
         $this->setName('lbs:to-gcj02')
-            ->addOption('module', null, Option::VALUE_REQUIRED, '只处理指定模块：activity / local / reservation / all', 'all')
+            ->addOption('module', null, Option::VALUE_REQUIRED, '只处理指定模块：activity / local / reservation / classroom / all', 'all')
             ->addOption('shopid', null, Option::VALUE_REQUIRED, '只处理指定店铺（0 表示所有店铺）', 0)
             ->addOption('limit', null, Option::VALUE_REQUIRED, '每个模块最多扫描多少条，0 表示不限', 0)
             ->addOption('threshold', null, Option::VALUE_REQUIRED, 'point 与 lat/lng 的自洽阈值（米）', CoordAudit::DEFAULT_THRESHOLD)
@@ -68,7 +70,7 @@ class LbsToGcj02 extends Command
             ->addOption('backup', null, Option::VALUE_NONE, '写库前把原 point / lat / lng 备份到 <表名>_geo_bak_<时间>')
             ->addOption('assume-legacy', null, Option::VALUE_NONE, '无证据时也把 point 当老 BD09 换算（整批断言，慎用）')
             ->addOption('force', null, Option::VALUE_NONE, '允许 --assume-legacy 在同一模块上重跑（会二次换算）')
-            ->setDescription('把 activity / local / reservation 的存量 point 从 BD09 迁移为 GCJ02');
+            ->setDescription('把 activity / local / reservation / classroom 的存量 point 从 BD09 迁移为 GCJ02');
     }
 
     protected function execute(Input $input, Output $output)
@@ -77,7 +79,7 @@ class LbsToGcj02 extends Command
         $modules = $module === '' || $module === 'all' ? array_keys(self::MODULES) : [$module];
         foreach ($modules as $name) {
             if (!isset(self::MODULES[$name])) {
-                $output->writeln('<error>未知模块：' . $name . '（可选 activity / local / reservation / all）</error>');
+                $output->writeln('<error>未知模块：' . $name . '（可选 activity / local / reservation / classroom / all）</error>');
 
                 return 1;
             }
@@ -171,6 +173,12 @@ class LbsToGcj02 extends Command
 
                 return 0;
             }
+            // 未执行模块 upgrade.sql 时表里还没有 lat/lng，直接查会抛 SQL 错误，先给出明确指引
+            if ($conf['has_latlng'] && (!$this->columnExists($table, 'lat') || !$this->columnExists($table, 'lng'))) {
+                $output->writeln($label . ' <error>表 ' . $table . ' 缺少 lat/lng 列，请先执行该模块 info/upgrade.sql 后再迁移</error>');
+
+                return 1;
+            }
             $hasCoordCol = $conf['coord_col'] && $this->columnExists($table, 'point_coord');
             $rows = $this->query($conf, $table, $opt['shopid'], $opt['limit']);
         } catch (\Throwable $e) {
@@ -192,6 +200,21 @@ class LbsToGcj02 extends Command
         $undecided = 0;   // 无任何证据可判（reservation 删列后即如此）
         $skipped  = [];   // 放弃原因 => 条数
         $printed  = 0;
+
+        // legacy_default 模块是否已经用 --assume-legacy 迁移过（留痕即证据）：
+        // 迁移过的库再跑例行体检时，自洽行就是真 GCJ02，不能每次都报「疑似仍是百度坐标」
+        $migrated = false;
+        if (!empty($conf['legacy_default'])) {
+            try {
+                $migrated = (bool) Db::name(self::LOG_TABLE)
+                    ->where('action', 'assume_legacy')
+                    ->where('module', $name)
+                    ->count();
+            } catch (\Throwable $e) {
+                // 留痕表还没建（从没迁移过）时视为未迁移
+                $migrated = false;
+            }
+        }
 
         foreach ($rows as $row) {
             $point = trim((string) ($row['point'] ?? ''));
@@ -243,6 +266,15 @@ class LbsToGcj02 extends Command
                 if ($opt['assumeLegacy']) {
                     $plan[$row['id']] = CoordAudit::repairLegacyBd09($point);
                     $assumed++;
+                    continue;
+                }
+                // 历史只接过百度选点的模块（classroom）：只要没有证据就不能当成「已是 GCJ02」。
+                // 这类模块的存量 point 100% 是 BD09，而 lat/lng 一旦被后台编辑写入（按 point 回填）
+                // 就会自洽成 OK，若把 OK 记成「已是 GCJ02」，输出会给人"检查过、没问题"的错觉，
+                // 实际坐标仍然偏 500~900 米。所以未留痕前一律要求显式 --assume-legacy。
+                if (!empty($conf['legacy_default']) && !$migrated) {
+                    $skipped['疑似仍是百度坐标（需 --assume-legacy）'] = ($skipped['疑似仍是百度坐标（需 --assume-legacy）'] ?? 0) + 1;
+                    $this->trace($output, $label, $row, '历史坐标来自百度选点，需 --assume-legacy 换算为 GCJ02', $show, $printed);
                     continue;
                 }
                 // reservation 没有 lat/lng，标记列删掉之后连"自洽"都无从谈起：

@@ -143,12 +143,20 @@ final class MapProvider
      * 模块调用方只需给出自己的白名单，不要自己写 `$map['cloud'] ?? 'baidu'`：
      * 那种写法会把「配了 amap 但模块不支持高德」当成高德用，也会漏掉别名与脏值。
      *
-     * @param array    $map     模块配置里的 map 节点
-     * @param string[] $allowed 该模块允许的服务商（与 {@see self::normalize()} 同一份白名单）
+     * @param array    $map      模块配置里的 map 节点
+     * @param string[] $allowed  该模块允许的服务商（与 {@see self::normalize()} 同一份白名单）
+     * @param string   $fallback 模块自己的默认服务商；空串表示按 {@see self::defaultFor()} 推导。
+     *                           classroom 需要显式指定百度：它历史上只接过百度选点，存量配置里
+     *                          通常只有 baidu.ak，若按 DEFAULT_PRIORITY 落到高德，后台选点会因
+     *                           「选了高德但没填高德 Key」而整个不可用（见 ClassroomConfig::DEFAULT_PROVIDER）。
      */
-    public static function resolve(array $map, array $allowed = self::ALL): string
+    public static function resolve(array $map, array $allowed = self::ALL, string $fallback = ''): string
     {
-        return self::normalize(self::selected($map), $allowed, self::defaultFor($allowed));
+        return self::normalize(
+            self::selected($map),
+            $allowed,
+            $fallback !== '' ? $fallback : self::defaultFor($allowed)
+        );
     }
 
     /**
@@ -158,15 +166,16 @@ final class MapProvider
      * 保存时同时写两份，老后台（仍读 type）与新代码（只读 cloud）看到的是同一家；
      * 下一轮读配置时 {@see self::resolve()} 只信 cloud，type 不再参与判定。
      *
-     * @param array    $map     待落库的 map 节点
-     * @param string[] $allowed 该模块允许的服务商（决定脏值/空值的兜底）
+     * @param array    $map      待落库的 map 节点
+     * @param string[] $allowed  该模块允许的服务商（决定脏值/空值的兜底）
+     * @param string   $fallback 模块自己的默认服务商，语义同 {@see self::resolve()}
      * @return array 已写入 cloud 与 type 的 map 节点，其余键原样保留
      */
-    public static function stampCloud(array $map, array $allowed = self::ALL): array
+    public static function stampCloud(array $map, array $allowed = self::ALL, string $fallback = ''): array
     {
         // 老表单只提交 type：先提升成 cloud，否则同一行里残留的旧 cloud 会盖掉本次选择
         $map = self::promoteType($map);
-        $cloud = self::resolve($map, $allowed);
+        $cloud = self::resolve($map, $allowed, $fallback);
         $map['cloud'] = $cloud;
         $map['type']  = $cloud;
 

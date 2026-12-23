@@ -65,7 +65,7 @@ class WechatConfig extends Base
      */
     public function callbackUrl($shopid = 0)
     {
-        $url = url('api/wechat/callback', ['shopid' => $shopid], false, true);
+        $url = (string) url('api/wechat/callback', ['shopid' => $shopid], false, true);
         return (string)$url;
     }
 }
