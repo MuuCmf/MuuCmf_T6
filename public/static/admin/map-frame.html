@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      地图承载页：后台 SPA（index.html）为了显示微信公众号素材图片，全局设了
+      <meta name="referrer" content="no-referrer">，页面内所有跨域请求都不带 Referer，
+      百度 / 腾讯地图按 Referer 校验 Key 时会报「APP Referer校验失败」。
+
+      这个页面用同源 iframe 单独承载地图 SDK，并只在本页放开 Referer 策略：
+      请求会带上本页地址（与后台同域），既能匹配 Key 的 Referer 白名单，
+      又不影响父页面的图片防盗链处理。
+    -->
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>地图选点</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #f5f7fa;
+      }
+
+      /* 百度 / 腾讯 SDK 的挂载容器，尺寸跟随 iframe */
+      #map {
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+  </body>
+</html>

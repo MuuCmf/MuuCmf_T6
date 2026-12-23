@@ -1,5 +1,42 @@
 # 更新日志
 
+## 2.3.5.202601223_release
+
+> 更新范围：2.3.4.202601217_release → 2.3.5.202601223_release（2026-12-18 ~ 2026-12-23）
+> 本版本以角色用户多角色类型绑定、全站坐标口径统一 GCJ02 与存量坐标迁移 / 体检工具、未支付订单 15 分钟统一取消、文章分类级联禁用与搜索索引按状态同步为主。
+
+1.【新增】新增角色用户-角色类型关联表，一个用户最多绑定 5 个类型
+2.【新增】新增 `AuthorGroupBinder`，各写入入口统一同步角色类型
+3.【新增】角色用户列表支持多类型筛选与批量注入
+4.【新增】角色类型列表支持名称搜索与引用人数统计
+5.【新增】新增坐标体检服务 `CoordAudit`
+6.【新增】新增 `lbs:to-gcj02` 存量坐标迁移命令
+7.【新增】新增地图服务商门面 `MapProvider`
+8.【新增】新增 `GeoCoord::normalizePoint()` 写库前坐标清洗
+9.【新增】新增支付前置校验钩子 `PayGuard`
+10.【新增】新增文章分类级联禁用 `TaxonomyCascade`
+11.【优化】坐标口径统一为 GCJ02，BD09 不再入库
+12.【优化】腾讯地理编码增加城市限定，避免异地同名
+13.【优化】LBS 配置收敛为 `LbsConfig` 值对象
+14.【优化】未支付订单统一 15 分钟自动取消，任务改按分钟扫描
+15.【优化】文章搜索索引按最终状态同步
+16.【优化】文章列表排序改走 `OrderParser` 白名单
+17.【优化】地区字典兼容行政后缀全称与港澳台
+18.【优化】VIP 卡折扣支持自定义计算基数
+19.【优化】`OriginGuard` 支持指定配置键，`RateLimiter` 计数钳制
+20.【优化】`robots.txt` 加入升级忽略名单
+21.【优化】未登记支付渠道回落「未知」，补充文案
+22.【重构】`url()` 返回值统一强制转字符串
+23.【重构】控制台补充坐标与轨迹相关命令注册
+24.【修复】修复编辑审核后搜索索引残留
+25.【修复】修复角色用户保存失败仍提示成功
+26.【修复】修复建档校验提示与类型页搜索失效
+27.【修复】修复未登记渠道触发 PHP 8 告警
+28.【构建】重建 articles 后台静态资源，清理废弃图片
+注：更新后需重启计划任务守护进程，并强刷浏览器 / 清 CDN 缓存
+
+> 升级说明：需执行 `data/upgrade.sql` 末尾本轮新增段落（均可重复执行）：`muucmf_crontab` 中「订单24小时自动取消」更新为「订单15分钟自动取消」并把调度改为 `minute-n` / `minute=1`，同时删除 activity 模块独立的 `app\activity\crontab\OrderTimeout` 任务行；新建 `muucmf_author_group_relation`（唯一键 `uk_author_group`、`group_id` 索引），并从 `muucmf_author.group_id > 0` 回填存量主类型（`INSERT IGNORE`，重复执行不产生重复行）。全新安装库已同步（`data/install.sql`）。本版本无新增菜单、权限节点与字段变更，无需清理字段缓存。**升级后请重启计划任务守护进程**（`php think crontab` 或重启 supervisor），否则 15 分钟口径不会按分钟生效；该口径为固定常量（900 秒 / 单轮 100 条），后台无入口可调，原 `config/order.php` 已删除，如需调整须改代码发版，并同步 APP / H5 待付款倒计时与各模块取消文案。**坐标口径变更为破坏性变更**：存量 `point` 存的是 BD09，升级后直接按新口径读取会偏 600~950m，请先备份 `muucmf_activity_activity` / `muucmf_local_store` / `muucmf_reservation_store` / `muucmf_classroom_offline` 的 `point` / `lat` / `lng`，再执行 `php think lbs:to-gcj02`（只体检）确认待迁移条数，确认后执行 `php think lbs:to-gcj02 --fix --backup`（先建 `<表名>_geo_bak_<时间>` 备份表）；`--assume-legacy` 是无证据整批断言，仅在确认数据来源（整站一直用百度选点）时使用，留痕写入 `muucmf_lbs_migration_log`（首次执行自动建表），同一模块重跑需加 `--force`，猜错会把偏移放大。迁移完成后 activity / local 需再执行各自 `lbs-backfill` 补 `city_code`，reservation 需执行模块 `info/upgrade.sql` 删除 `point_coord` 列。角色用户多类型：`author.group_id` 仍是主类型，旧逻辑（详情、预约、分账）不受影响；未回填关联的历史数据按主类型兜底展示，不会出现空标签；停用 / 已删除的类型不允许新增绑定，单类型入口（创作者入驻等）只追加不覆盖已有类型。支付环节如需拦截「先到先得」的资源冲突（如预约档期），在模块内实现 `app\{模块}\service\PayGuard::assertPayable($order)`，未实现则跳过校验。articles 后台静态资源已重建，`public/static/common/images/` 下若干废弃图片（`loading.gif`、`big_loading.gif`、`update.gif`、`ribbion.png`、`receiveProgram.png`、`logo.psd`）已删除、`logo.png` 已更新，自定义模板若引用请自查。执行后刷新缓存（`php think clear`）。版本号更新为 `2.3.5.202601223_release`。
+
 ## 2.3.4.202601217_release
 
 > 更新范围：2.3.3.202601214_release → 2.3.4.202601217_release（2026-12-15 ~ 2026-12-17）
