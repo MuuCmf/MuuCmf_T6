@@ -3,8 +3,8 @@
 namespace app\common\logic;
 
 use app\common\model\Author as AuthorModel;
-use app\common\model\AuthorGroup as AuthorGroupModel;
 use app\common\model\Follow as FollowModel;
+use app\common\service\AuthorGroupBinder;
 /*
  * 关注创作者数据逻辑层
  */
@@ -132,6 +132,7 @@ class AuthorFollow extends Base
         }
 
         if (!empty($author)) {
+            $author = $author->toArray();
             //处理缩微图
             $width = 100;
             $height = 100;
@@ -141,11 +142,10 @@ class AuthorFollow extends Base
             $author['cover_400'] = get_thumb_image($author['cover'], intval($width * 4), intval($height * 4));
             $author['cover_800'] = get_thumb_image($author['cover'], intval($width * 8), intval($height * 8));
 
-            if (!empty($author['group_id'])) {
-                $author['group'] = (new AuthorGroupModel())->where('id', $author['group_id'])->value('title');
-            } else {
-                $author['group'] = '';
-            }
+            // 角色类型：getGroupIdsBatch 一次查询取多值，group 回落主类型（历史数据由 attach 兜底）
+            $rows = [$author];
+            (new AuthorGroupBinder())->attach($rows);
+            $author = $rows[0];
 
             $data['author'] = $author;
             if (empty($data['author_id'])) {

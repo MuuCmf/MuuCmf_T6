@@ -3,6 +3,7 @@
 namespace app\api\controller;
 
 use app\common\service\OrderParser;
+use app\common\service\AuthorGroupBinder;
 use app\common\controller\Api;
 use app\common\model\Author as AuthorModel;
 use app\common\logic\Author as AuthorLogic;
@@ -64,16 +65,23 @@ class Role extends Api
         $map[] = ['shopid', '=', $this->shopid];
         $map[] = ['status', '=', 1];
 
-        if (!empty($group_id)) {
-            $map[] = ['group_id', '=', $group_id];
-        }
         if (!empty($keyword)) {
             $map[] = ['name', 'like', '%' . $keyword . '%'];
         }
 
         $fields = '*';
-        $lists = $this->AuthorModel->getListByPage($map, $order, $fields, $rows);
+        $query = $this->AuthorModel->where($map);
+        // 类型筛选命中主类型或任一附加类型（关联表 EXISTS）
+        if ($group_id > 0) {
+            (new AuthorGroupBinder())->applyGroupScope($query, [$group_id]);
+        }
+        $lists = $query->field($fields)
+            ->order($order)
+            ->paginate(['list_rows' => $rows, 'query' => request()->param()], false);
+
         $lists = $lists->toArray();
+        // 批量注入多类型字段，formatData 据此跳过逐行查标题
+        (new AuthorGroupBinder())->attach($lists['data']);
         foreach ($lists['data'] as &$val) {
             $val = $this->AuthorLogic->formatData($val);
         }
@@ -93,8 +101,14 @@ class Role extends Api
         $id = input('id', 0, 'intval');
 
         if (!empty($id)) {
-            $data = $this->AuthorModel->getDataById($id);
-            $data = $this->AuthorLogic->formatData($data);
+            $author = $this->AuthorModel->getDataById($id);
+            $data = $author ? $author->toArray() : [];
+            if (!empty($data)) {
+                // 单条同样补齐多类型字段，与列表口径一致
+                $rows = [$data];
+                (new AuthorGroupBinder())->attach($rows);
+                $data = $this->AuthorLogic->formatData($rows[0]);
+            }
 
             //查询条件
             $map = [

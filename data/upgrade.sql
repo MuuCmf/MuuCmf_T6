@@ -1343,3 +1343,18 @@ SET `title` = '订单15分钟自动取消',
 WHERE `execute` = 'app\\common\\crontab\\Orders';
 
 DELETE FROM `muucmf_crontab` WHERE `execute` = 'app\\activity\\crontab\\OrderTimeout';
+
+-- ---------- 角色用户支持绑定多个角色类型（幂等） ----------
+-- 关联表是唯一事实源；muucmf_author.group_id 保留为主角色类型，旧逻辑不受影响。
+CREATE TABLE IF NOT EXISTS `muucmf_author_group_relation` (
+  `id` int(11) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `author_id` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '角色用户ID',
+  `group_id` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '角色类型ID',
+  `create_time` int(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '创建时间',
+  PRIMARY KEY (`id`) USING BTREE,
+  UNIQUE KEY `uk_author_group` (`author_id`,`group_id`) USING BTREE,
+  KEY `group_id` (`group_id`) USING BTREE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色用户-角色类型关联表' ROW_FORMAT=COMPACT;
+
+INSERT IGNORE INTO `muucmf_author_group_relation` (`author_id`, `group_id`, `create_time`)
+SELECT `id`, `group_id`, `create_time` FROM `muucmf_author` WHERE `group_id` > 0;

@@ -64,10 +64,15 @@ class Author extends Base
                 $data['user_info'] = query_user($data['uid']);
             }
 
-            if (!empty($data['group_id'])) {
-                $data['group'] = (new AuthorGroup())->where('id', $data['group_id'])->value('title');
-            } else {
-                $data['group'] = '';
+            // 批量接口已通过 AuthorGroupBinder::attach() 注入 group（含多类型），这里跳过单行查询
+            // 注意调用方可能传模型对象，array_key_exists 只接受数组，需分支判断
+            $hasGroup = is_array($data)
+                ? array_key_exists('group', $data)
+                : (isset($data['group']) && $data['group'] !== null);
+            if (!$hasGroup) {
+                $data['group'] = !empty($data['group_id'])
+                    ? (new AuthorGroup())->where('id', $data['group_id'])->value('title')
+                    : '';
             }
 
             // 状态描述

@@ -3,6 +3,7 @@
 namespace app\api\controller;
 
 use app\common\service\OrderParser;
+use app\common\service\AuthorGroupBinder;
 
 use app\common\controller\Api;
 use app\common\model\Author as AuthorModel;
@@ -62,6 +63,8 @@ class Author extends Api
         $fields = '*';
         $lists = $this->AuthorModel->getListByPage($map, $order, $fields, $rows);
         $lists = $lists->toArray();
+        // 批量注入多角色类型（groups），移动端据此展示多标签
+        (new AuthorGroupBinder())->attach($lists['data']);
         foreach ($lists['data'] as &$val) {
             $val = $this->AuthorLogic->formatData($val);
         }
@@ -82,7 +85,13 @@ class Author extends Api
 
         if (!empty($id)) {
             $data = $this->AuthorModel->getDataById($id);
-            $data = $this->AuthorLogic->formatData($data);
+            if (empty($data)) {
+                return $this->error('error');
+            }
+            // 转数组后注入多角色类型，formatData 见到 group 即跳过单值查询
+            $rows = [$data->toArray()];
+            (new AuthorGroupBinder())->attach($rows);
+            $data = $this->AuthorLogic->formatData($rows[0]);
 
             //查询条件
             $map = [
@@ -91,12 +100,8 @@ class Author extends Api
                 ['status', '=', 1]
             ];
 
-            if (!empty($data)) {
-                // ajax请求返回数据
-                return $this->success('success', $data);
-            } else {
-                return $this->error('error');
-            }
+            // ajax请求返回数据
+            return $this->success('success', $data);
         } else {
             return $this->error('缺少参数');
         }
