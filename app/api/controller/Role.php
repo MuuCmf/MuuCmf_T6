@@ -100,32 +100,27 @@ class Role extends Api
     {
         $id = input('id', 0, 'intval');
 
-        if (!empty($id)) {
-            $author = $this->AuthorModel->getDataById($id);
-            $data = $author ? $author->toArray() : [];
-            if (!empty($data)) {
-                // 单条同样补齐多类型字段，与列表口径一致
-                $rows = [$data];
-                (new AuthorGroupBinder())->attach($rows);
-                $data = $this->AuthorLogic->formatData($rows[0]);
-            }
-
-            //查询条件
-            $map = [
-                ['shopid', '=', $this->shopid],
-                ['author_id', '=', $id],
-                ['status', '=', 1]
-            ];
-
-            if (!empty($data)) {
-                // ajax请求返回数据
-                return $this->success('success', $data);
-            } else {
-                return $this->error('error');
-            }
-        } else {
+        if ($id <= 0) {
             return $this->error('缺少参数');
         }
+
+        // 口径与 lists() 一致：同店 + 已上架。
+        // 旧实现按主键裸取（getDataById）后再拼一份从没用过的 $map，导致不登录也能按自增 id
+        // 遍历读到待审/驳回/禁用/已删除档案，并带回 avatar_card、certificate、auth、reason 等敏感字段。
+        $author = $this->AuthorModel->getDataByMap([
+            ['id', '=', $id],
+            ['shopid', '=', $this->shopid],
+            ['status', '=', 1],
+        ]);
+        if (empty($author)) {
+            return $this->error('error');
+        }
+
+        // 单条同样补齐多类型字段，与列表口径一致
+        $rows = [$author->toArray()];
+        (new AuthorGroupBinder())->attach($rows);
+
+        return $this->success('success', $this->AuthorLogic->formatData($rows[0]));
     }
 
     /**
