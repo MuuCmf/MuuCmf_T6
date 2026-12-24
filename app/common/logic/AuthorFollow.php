@@ -6,7 +6,7 @@ use app\common\model\Author as AuthorModel;
 use app\common\model\Follow as FollowModel;
 use app\common\service\AuthorGroupBinder;
 /*
- * 关注创作者数据逻辑层
+ * 关注角色用户数据逻辑层
  */
 
 class AuthorFollow extends Base
@@ -29,12 +29,12 @@ class AuthorFollow extends Base
      */
     public function toggleFollow($shopid, $uid, $authorId)
     {
-        $author = (new AuthorModel())->where('id', $authorId)->field('id,uid')->find();
+        $author = (new AuthorModel())->where('id', $authorId)->field('id,uid,status')->find();
         if (empty($author)) {
-            return ['success' => false, 'msg' => '创作者不存在'];
+            return ['success' => false, 'msg' => '用户不存在'];
         }
         if (empty($author['uid'])) {
-            return ['success' => false, 'msg' => '该创作者未绑定用户，暂不支持关注'];
+            return ['success' => false, 'msg' => '该角色用户未绑定用户，暂不支持关注'];
         }
         if ($author['uid'] == $uid) {
             return ['success' => false, 'msg' => '不能关注自己'];
@@ -64,11 +64,44 @@ class AuthorFollow extends Base
             ];
         }
 
+        // 已下架 / 待审 / 驳回 / 删除的档案不允许新增关注：前台列表与详情都只出 status=1，
+        // 直接打接口关注一条不可见档案没有业务意义。取关（$status=0）不拦，避免作者下架后
+        // 老粉丝被困在关注列表里无法取消。
+        if ($status == 1 && isset($author['status']) && (int)$author['status'] !== 1) {
+            return ['success' => false, 'msg' => $this->followBlockedMessage((int)$author['status'])];
+        }
+
+        // 人才库模块启用后由其配置接管「允许关注」；未安装/未启用时 class_exists 分支不成立，
+        // 保持原有恒可关注的行为。取关（$status=0）不拦，避免已关注的用户无法取消。
+        if ($status == 1
+            && class_exists('\\app\\talent\\service\\TalentFollowPolicy')
+            && !\app\talent\service\TalentFollowPolicy::allowsFollow()) {
+            return ['success' => false, 'msg' => \app\talent\service\TalentFollowPolicy::blockMessage()];
+        }
+
         if ($followModel->edit($data) === false) {
             return ['success' => false, 'msg' => '发生错误'];
         }
 
         return ['success' => true, 'msg' => $status ? '已关注' : '已取消', 'status' => $status];
+    }
+
+    /**
+     * 档案不可关注时的提示语，按审核状态区分，便于用户/客服判断
+     *
+     * @param int $status author.status：1 上架、-1 待审、-2 驳回、0 禁用、-3 删除
+     * @return string
+     */
+    private function followBlockedMessage($status)
+    {
+        $map = [
+            -1 => '该角色用户尚未通过审核，暂不支持关注',
+            -2 => '该角色用户已被驳回，暂不支持关注',
+            0  => '该角色用户已被禁用，暂不支持关注',
+            -3 => '该角色用户已下架，暂不支持关注',
+        ];
+
+        return $map[(int)$status] ?? '该角色用户已下架，暂不支持关注';
     }
 
     /**
