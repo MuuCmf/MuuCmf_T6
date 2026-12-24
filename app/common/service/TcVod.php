@@ -182,4 +182,54 @@ class TcVod
 
         return $jwt;
     }
+
+    /**
+     * 查询云点播媒体信息（DescribeMediaInfos）
+     *
+     * 供上传成功后回写附件时校验 fileId 是否真实存在于当前子应用，避免客户端伪造。
+     * 复用仓库内置的 tencentcloud/common SDK（CommonClient），无需额外安装 vod 包。
+     *
+     * @param string[] $fileIds
+     * @return array Response 体（含 MediaInfoSet）
+     * @throws Exception 配置缺失或接口调用失败
+     */
+    public function describeMediaInfos(array $fileIds): array
+    {
+        $secretId = trim((string)config('extend.VOD_TENCENT_SECRETID'));
+        $secretKey = trim((string)config('extend.VOD_TENCENT_SECRETKEY'));
+        if ($secretId === '' || $secretKey === '') {
+            throw new Exception('腾讯云点播配置缺失：secretId 或 secretKey');
+        }
+
+        $fileIds = array_values(array_filter(array_map(static function ($id) {
+            return trim((string)$id);
+        }, $fileIds), static function ($id) {
+            return $id !== '';
+        }));
+        if (empty($fileIds)) {
+            return ['MediaInfoSet' => []];
+        }
+
+        try {
+            $credential = new \TencentCloud\Common\Credential($secretId, $secretKey);
+            $profile = new \TencentCloud\Common\Profile\ClientProfile();
+            $httpProfile = new \TencentCloud\Common\Profile\HttpProfile();
+            $httpProfile->setEndpoint('vod.tencentcloudapi.com');
+            $httpProfile->setReqTimeout(5);
+            $profile->setHttpProfile($httpProfile);
+            $profile->setSignMethod(\TencentCloud\Common\Profile\ClientProfile::$SIGN_TC3_SHA256);
+
+            $client = new \TencentCloud\Common\CommonClient('vod', '2018-07-17', $credential, 'ap-guangzhou', $profile);
+
+            $params = ['FileIds' => array_slice($fileIds, 0, 10)];
+            $subAppId = (int)config('extend.VOD_TENCENT_SUBAPPID');
+            if ($subAppId > 0) {
+                $params['SubAppId'] = $subAppId;
+            }
+
+            return $client->callJson('DescribeMediaInfos', $params);
+        } catch (\Throwable $e) {
+            throw new Exception('云点播媒体信息查询失败：' . $e->getMessage());
+        }
+    }
 }

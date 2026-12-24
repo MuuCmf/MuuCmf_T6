@@ -30,6 +30,13 @@ class HtmlSanitizer
 
     private const URL_ATTRS = ['href', 'src', 'poster'];
 
+    /** 允许保留的内联样式属性（只放展示类，禁止定位/层叠/资源加载） */
+    private const STYLE_PROPS = [
+        'text-align', 'color', 'background-color', 'font-size', 'font-weight', 'font-style',
+        'text-decoration', 'line-height', 'letter-spacing', 'vertical-align',
+        'width', 'height', 'max-width', 'max-height',
+    ];
+
     public static function clean($html): string
     {
         $html = (string)($html ?? '');
@@ -42,6 +49,8 @@ class HtmlSanitizer
         }
 
         // 先剥掉白名单外的标签（保留文本内容），再交给 DOM 清理属性与协议
+        // script/style 需连内容一起删除：strip_tags 只去标签会留下脚本正文
+        $html = preg_replace('#<(script|style)[^>]*>.*?</\1>#is', '', $html);
         $html = strip_tags($html, '<' . implode('><', self::TAGS) . '>');
 
         $dom = new \DOMDocument('1.0', 'UTF-8');
@@ -73,14 +82,34 @@ class HtmlSanitizer
             foreach (iterator_to_array($node->attributes) as $attr) {
                 $name = strtolower($attr->name);
                 $allowed = $name === 'class'
+                    || $name === 'style'
                     || ($tag === 'a' && in_array($name, ['href', 'title', 'target'], true))
                     || ($tag === 'img' && in_array($name, ['src', 'alt', 'title', 'width', 'height'], true))
                     || ($tag === 'video' && in_array($name, ['src', 'poster', 'controls', 'width', 'height', 'preload', 'muted', 'loop', 'autoplay'], true))
                     || ($tag === 'audio' && in_array($name, ['src', 'controls', 'preload', 'muted', 'loop', 'autoplay'], true))
-                    || ($tag === 'source' && in_array($name, ['src', 'type'], true));
+                    || ($tag === 'source' && in_array($name, ['src', 'type'], true))
+                    || (in_array($tag, ['td', 'th'], true) && in_array($name, ['colspan', 'rowspan'], true));
                 if (!$allowed
                     || (in_array($name, self::URL_ATTRS, true) && !self::safeUrl($attr->value))) {
                     $node->removeAttributeNode($attr);
+                    continue;
+                }
+                if ($name === 'style') {
+                    $style = self::sanitizeStyle($attr->value);
+                    if ($style === '') {
+                        $node->removeAttributeNode($attr);
+                    } else {
+                        $node->setAttribute('style', $style);
+                    }
+                    continue;
+                }
+                if ($name === 'colspan' || $name === 'rowspan') {
+                    $span = (int)$attr->value;
+                    if ($span < 1 || $span > 50) {
+                        $node->removeAttributeNode($attr);
+                    } else {
+                        $node->setAttribute($name, (string)$span);
+                    }
                 }
             }
         }
@@ -116,6 +145,45 @@ class HtmlSanitizer
         $html = preg_replace('#<([a-z0-9]+)(\s[^>]*)?/?>#i', '<$1>', $html);
 
         return trim((string)$html);
+    }
+
+    /**
+     * 内联样式白名单净化
+     *
+     * 只保留展示类属性，丢弃定位（position/top/left/z-index）、资源加载（background-image/url）、
+     * 脚本类（expression/javascript）与含引号/尖括号的值，避免富文本成为注入入口。
+     */
+    private static function sanitizeStyle(string $style): string
+    {
+        $safe = [];
+        foreach (explode(';', $style) as $part) {
+            if (strpos($part, ':') === false) {
+                continue;
+            }
+            [$prop, $value] = array_map('trim', explode(':', $part, 2));
+            $prop = strtolower($prop);
+            if (!in_array($prop, self::STYLE_PROPS, true)) {
+                continue;
+            }
+            if ($value === '' || strlen($value) > 80) {
+                continue;
+            }
+            // 引号/尖括号/反斜杠会带来属性逃逸风险，直接丢弃整条声明
+            if (preg_match('/[<>@"\'\\\\]/', $value)) {
+                continue;
+            }
+            if (stripos($value, 'url') !== false
+                || stripos($value, 'expression') !== false
+                || stripos($value, 'javascript') !== false) {
+                continue;
+            }
+            if (!preg_match('/^[a-z0-9#%.,()\s\/\-]+$/i', $value)) {
+                continue;
+            }
+            $safe[] = $prop . ': ' . $value;
+        }
+
+        return implode('; ', $safe);
     }
 
     /** 只放行相对地址、锚点与 http(s) 绝对地址，拒绝 javascript:/data: 等协议 */

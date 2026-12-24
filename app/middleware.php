@@ -1,7 +1,7 @@
 <?php
 // 全局中间件
 return [
-    \think\middleware\SessionInit::class,
+    \app\common\middleware\SessionInit::class,
     \app\common\middleware\DbConfig::class,
     \app\common\middleware\CheckBanIp::class,
     // GEO 的 AI 引荐流量采集（旁路统计，只对 Get 请求 + 2xx/3xx + Referer 命中 AI 来源时记账）

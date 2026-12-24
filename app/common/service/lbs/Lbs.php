@@ -52,6 +52,15 @@ class Lbs
     const GRID_PRECISION = 2;
 
     /**
+     * 最近一次正向地理编码的失败原因
+     *
+     * `geocode()` 出于降级设计只返回空数组，调用方分不清「Key 没权限」「配额用尽」
+     * 「地址写不出地点」。后台的地址解析接口要把原因回显给运营，所以失败时在这里留一份
+     * `['status' => int, 'message' => string]`；成功时清空。只存最近一次，不进缓存。
+     */
+    public static $lastGeoError = [];
+
+    /**
      * 省级行政区划前缀（含港澳台 66/67/68）
      *
      * @deprecated 已迁到 {@see RegionDict::PROVINCE_PREFIXES}，保留常量仅为兼容旧引用。
@@ -251,8 +260,17 @@ class Lbs
     public static function geocode(string $address, $lbs, string $cloud = '', string $city = ''): array
     {
         $address = trim($address);
+        // 失败原因只留最近一次，成功时清空（供后台地址解析接口回显，不进缓存）
+        self::$lastGeoError = [];
         $config  = self::config($lbs, $cloud);
-        if ($address === '' || !self::canLocate($config)) {
+        if ($address === '') {
+            self::$lastGeoError = ['status' => -1, 'message' => '解析地址为空'];
+
+            return [];
+        }
+        if (!self::canLocate($config)) {
+            self::$lastGeoError = ['status' => -1, 'message' => '未配置服务端地图密钥，或当前服务商不支持正向地理编码'];
+
             return [];
         }
         $provider = self::resolveProvider($config);
@@ -263,7 +281,13 @@ class Lbs
 
         $cached = self::cacheGet($cacheKey);
         if (is_array($cached)) {
-            return !empty($cached['ok']) && is_array($cached['data'] ?? null) ? $cached['data'] : [];
+            if (!empty($cached['ok']) && is_array($cached['data'] ?? null)) {
+                return $cached['data'];
+            }
+            // 负缓存里只有"上次没解析出来"，原因不在缓存里，给一句可执行的兜底
+            self::$lastGeoError = ['status' => -1, 'message' => '该地址未解析到具体地点（服务商未返回坐标）'];
+
+            return [];
         }
 
         $limit = RateLimiter::attempt(
@@ -273,6 +297,7 @@ class Lbs
         );
         if (empty($limit['allowed'])) {
             Log::record('[lbs] 地理编码触发限流（provider=' . $provider . '）', 'warning');
+            self::$lastGeoError = ['status' => -1, 'message' => '地址解析触发本地限流，请稍后再试'];
 
             return [];
         }
@@ -280,14 +305,22 @@ class Lbs
         $result = self::geocodeByProvider($provider, $address, $city, $key);
 
         if ($result === null) {
+            if (self::$lastGeoError === []) {
+                self::$lastGeoError = ['status' => -1, 'message' => '地图服务网络异常或请求超时'];
+            }
+
             return [];
         }
         if ($result === []) {
+            if (self::$lastGeoError === []) {
+                self::$lastGeoError = ['status' => -1, 'message' => '该地址未解析到具体地点（服务商未返回坐标）'];
+            }
             self::cacheSet($cacheKey, ['ok' => 0], self::REVERSE_ERROR_TTL);
 
             return [];
         }
 
+        self::$lastGeoError = [];
         self::cacheSet($cacheKey, ['ok' => 1, 'data' => $result], $ttlHours * 3600);
 
         return $result;
@@ -530,10 +563,15 @@ class Lbs
     public static function parseGeocodeTencent(array $json): array
     {
         if ((int) ($json['status'] ?? -1) !== 0) {
+            // 只记状态码与 message，绝不写 key
             Log::record(
                 '[lbs] 腾讯地理编码失败 status=' . ($json['status'] ?? '') . ' msg=' . ($json['message'] ?? ''),
                 'warning'
             );
+            self::$lastGeoError = [
+                'status'  => (int) ($json['status'] ?? -1),
+                'message' => (string) ($json['message'] ?? ''),
+            ];
 
             return [];
         }
@@ -590,6 +628,10 @@ class Lbs
                 '[lbs] 高德地理编码失败 status=' . ($json['status'] ?? '') . ' info=' . ($json['info'] ?? ''),
                 'warning'
             );
+            self::$lastGeoError = [
+                'status'  => (int) ($json['status'] ?? -1),
+                'message' => (string) ($json['info'] ?? ''),
+            ];
 
             return [];
         }
@@ -675,6 +717,10 @@ class Lbs
                 '[lbs] 百度地理编码失败 status=' . ($json['status'] ?? '') . ' msg=' . ($json['message'] ?? ''),
                 'warning'
             );
+            self::$lastGeoError = [
+                'status'  => (int) ($json['status'] ?? -1),
+                'message' => (string) ($json['message'] ?? ''),
+            ];
 
             return [];
         }

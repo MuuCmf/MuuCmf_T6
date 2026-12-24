@@ -52,20 +52,50 @@ class AuthorGroupBinder
     }
 
     /**
-     * 覆盖写入某角色用户的全部角色类型，并同步主类型
+     * 按「系统配置里已勾选的可选范围」收窄一次提交的类型清单
      *
-     * @param int   $authorId       角色用户 ID
-     * @param array $groupIds       角色类型 ID 列表
-     * @param int   $primaryGroupId 主角色类型 ID（不在列表内时回落到第一个）
-     * @return array{group_ids: int[], primary_group_id: int}
-     * @throws \think\Exception 参数不合法或类型不可用时抛出
+     * 业务规则：界面上的角色类型只能从「系统配置 → 服务人员角色」里已勾选的那些中挑。
+     * 但历史数据可能带着配置外的绑定（管理员后来把某个类型从配置里取消勾选了），
+     * 这部分本人/运营都不能再挑，也不该因为一次保存被静默剔除，所以单独作为 preserved 带回去。
+     *
+     * @param mixed $chosen  本次提交的类型 ID（数组 / 逗号串 / 单值）
+     * @param mixed $allowed 系统配置里已勾选的类型 ID；为空表示「不限」，此时不做收窄
+     * @param mixed $owned   对象当前已绑定的类型 ID（用于区分「原本就有」与「新挑的」）
+     * @return array{chosen: int[], preserved: int[], blocked: int[]}
+     *         chosen=收窄后本次可落的；preserved=配置外但原本就有、需原样保留的；
+     *         blocked=新挑的配置外类型（调用方据此报错）
      */
-    public function sync(int $authorId, array $groupIds, int $primaryGroupId = 0): array
+    public static function splitByScope($chosen, $allowed, $owned = []): array
     {
-        if ($authorId <= 0) {
-            throw new \think\Exception('角色用户不存在');
+        $chosen = self::normalizeIds($chosen);
+        $allowed = self::normalizeIds($allowed);
+        $owned = self::normalizeIds($owned);
+
+        // 配置为空 = 不限可选范围，用户可完全自主
+        if (empty($allowed)) {
+            return ['chosen' => $chosen, 'preserved' => [], 'blocked' => []];
         }
 
+        return [
+            'chosen'    => array_values(array_intersect($chosen, $allowed)),
+            'preserved' => array_values(array_diff($owned, $allowed)),
+            'blocked'   => array_values(array_diff($chosen, $allowed, $owned)),
+        ];
+    }
+
+    /**
+     * 校验「将要绑定的类型清单」是否可选，只读不写
+     *
+     * 供表单入口在落库前先把关：不合法直接回错误，避免先存了主类型再回滚，
+     * 也让 {@see sync()} 与调用方共用同一套规则。
+     *
+     * @param mixed $groupIds      类型 ID（数组 / 逗号串 / 单值）
+     * @param array $allowInactive 允许保留的已停用类型（原本就绑定着的），只能「留着」，不能借它新增
+     * @return int[] 归一化后的类型 ID（顺序保持入参顺序）
+     * @throws \think\Exception 数量为 0、超过上限、类型不存在或已停用时抛出
+     */
+    public function checkSelection($groupIds, array $allowInactive = []): array
+    {
         $groupIds = self::normalizeIds($groupIds);
         if (empty($groupIds)) {
             throw new \think\Exception('请至少选择一个角色类型');
@@ -74,16 +104,47 @@ class AuthorGroupBinder
             throw new \think\Exception('最多选择 ' . self::MAX_GROUPS . ' 个角色类型');
         }
 
-        // 类型必须存在且启用；禁用/已删除的类型不允许新增绑定
-        $validIds = (new AuthorGroupModel())
+        // 存在性：类型被物理删除时一律拒绝，历史绑定也不该再写回去
+        $existingIds = array_map('intval', (new AuthorGroupModel())
+            ->where('id', 'in', $groupIds)
+            ->column('id'));
+        $missingIds = array_diff($groupIds, $existingIds);
+        if (!empty($missingIds)) {
+            throw new \think\Exception('角色类型不存在：' . implode(',', $missingIds));
+        }
+
+        // 可用性：停用类型只能保留既有绑定，不能新增
+        $enabledIds = array_map('intval', (new AuthorGroupModel())
             ->where('id', 'in', $groupIds)
             ->where('status', 1)
-            ->column('id');
-        $validIds = array_map('intval', $validIds);
-        $invalidIds = array_diff($groupIds, $validIds);
-        if (!empty($invalidIds)) {
-            throw new \think\Exception('角色类型不存在或已停用：' . implode(',', $invalidIds));
+            ->column('id'));
+        $allowInactive = array_map('intval', $allowInactive);
+        $stoppedIds = array_diff($groupIds, $enabledIds);
+        $blockedIds = array_diff($stoppedIds, $allowInactive);
+        if (!empty($blockedIds)) {
+            throw new \think\Exception('角色类型已停用：' . implode(',', $blockedIds));
         }
+
+        return $groupIds;
+    }
+
+    /**
+     * 覆盖写入某角色用户的全部角色类型，并同步主类型
+     *
+     * @param int   $authorId       角色用户 ID
+     * @param array $groupIds       角色类型 ID 列表
+     * @param int   $primaryGroupId 主角色类型 ID（不在列表内时回落到第一个）
+     * @param array $allowInactive  允许保留的已停用类型（原本就绑定着的）
+     * @return array{group_ids: int[], primary_group_id: int}
+     * @throws \think\Exception 参数不合法或类型不可用时抛出
+     */
+    public function sync(int $authorId, array $groupIds, int $primaryGroupId = 0, array $allowInactive = []): array
+    {
+        if ($authorId <= 0) {
+            throw new \think\Exception('角色用户不存在');
+        }
+
+        $groupIds = $this->checkSelection($groupIds, $allowInactive);
 
         $primaryGroupId = in_array($primaryGroupId, $groupIds, true) ? $primaryGroupId : $groupIds[0];
 
@@ -137,7 +198,8 @@ class AuthorGroupBinder
         }
 
         $existing[] = $groupId;
-        $this->sync($authorId, $existing, $groupId);
+        // 既有类型（可能含已停用的）原样保留，不能被追加动作顺手清掉
+        $this->sync($authorId, $existing, $groupId, $existing);
     }
 
     /**
