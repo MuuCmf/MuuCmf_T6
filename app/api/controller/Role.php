@@ -159,7 +159,7 @@ class Role extends Api
     }
 
     /**
-     * 关注创作者列表
+     * 关注角色用户列表
      */
     public function followList()
     {

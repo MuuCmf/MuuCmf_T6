@@ -3,6 +3,7 @@
 namespace app\common\logic;
 
 use app\common\model\AuthorGroup;
+use app\common\service\AuthorStatus;
 /*
  * 作者数据逻辑层
  */
@@ -10,13 +11,8 @@ use app\common\model\AuthorGroup;
 class Author extends Base
 {
 
-     protected array $__status = [
-        0 => '已禁用',
-        1 => '已启用',
-        -1 => '未审核',
-        -2 => '审核未通过',
-        -3 => '已删除',
-    ];
+    /** 状态文案统一取自 app\common\service\AuthorStatus，模块可按需覆盖文案、不要另起数值字典 */
+    protected array $__status = AuthorStatus::TEXT;
 
     /**
      * 条件查询
@@ -53,6 +49,10 @@ class Author extends Base
      */
     public function formatData($data)
     {
+        if(is_object($data)){
+            $data = $data->toArray();
+        }
+        
         if (!empty($data)) {
             $data = $this->setCoverAttr($data, '1:1');
             if(!empty($data['content'])){
@@ -62,6 +62,11 @@ class Author extends Base
             // 绑定用户的创造者获取用户数据
             if (!empty($data['uid'])) {
                 $data['user_info'] = query_user($data['uid']);
+                // query_user() 取全表，账号密码不属于展示信息：统一在出口裁掉，
+                // 否则 author 相关的任何接口（含后台、C 端详情）都会带出 member.password
+                if (is_array($data['user_info']) && array_key_exists('password', $data['user_info'])) {
+                    unset($data['user_info']['password']);
+                }
             }
 
             // 批量接口已通过 AuthorGroupBinder::attach() 注入 group（含多类型），这里跳过单行查询

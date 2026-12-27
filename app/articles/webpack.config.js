@@ -4,7 +4,7 @@ const path = require('path');
  * Articles 模块独立配置
  *
  * 这个模块具有特殊的构建需求：
- * - 包含多个入口：admin, pc, diy/pc, diy/mobile, diy/link
+ * - 包含多个入口：admin, pc, diy/pc, diy/link
  * - 需要保持特殊的目录结构
  * - diy 目录下的文件保持原始文件名
  *
@@ -18,7 +18,6 @@ function createArticlesConfig(isProduction = false) {
   const entry = {
     'pc': path.join(srcPath, 'pc/index.js'),
     'diy/pc/articles_list': path.join(srcPath, 'diy/pc/index.js'),
-    'diy/mobile/articles_list': path.join(srcPath, 'diy/mobile/index.js'),
     'diy/link/articles_detail': path.join(srcPath, 'diy/link/articles_detail.js'),
     'diy/link/articles_list': path.join(srcPath, 'diy/link/articles_list.js')
   };

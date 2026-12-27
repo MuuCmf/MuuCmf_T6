@@ -5,6 +5,8 @@ namespace app\common\logic;
 use app\common\model\Author as AuthorModel;
 use app\common\model\Follow as FollowModel;
 use app\common\service\AuthorGroupBinder;
+use app\common\service\AuthorStatus;
+use app\common\service\follow\FollowPolicyRegistry;
 /*
  * 关注角色用户数据逻辑层
  */
@@ -71,12 +73,18 @@ class AuthorFollow extends Base
             return ['success' => false, 'msg' => $this->followBlockedMessage((int)$author['status'])];
         }
 
-        // 人才库模块启用后由其配置接管「允许关注」；未安装/未启用时 class_exists 分支不成立，
-        // 保持原有恒可关注的行为。取关（$status=0）不拦，避免已关注的用户无法取消。
-        if ($status == 1
-            && class_exists('\\app\\talent\\service\\TalentFollowPolicy')
-            && !\app\talent\service\TalentFollowPolicy::allowsFollow()) {
-            return ['success' => false, 'msg' => \app\talent\service\TalentFollowPolicy::blockMessage()];
+        // 关注开关由各模块的「关注策略」接管（app/common/service/follow）：
+        // 人才库启用后按其 allow_follow 判定；模块未安装/未启用时策略不表态，行为一字不变。
+        // 框架层只认契约，不再出现任何模块类名。取关（$status=0）不拦，避免已关注的用户无法取消。
+        if ($status == 1) {
+            $decision = FollowPolicyRegistry::decide([
+                'shopid'    => (int)$shopid,
+                'uid'       => (int)$uid,
+                'author_id' => (int)$authorId,
+            ]);
+            if (!$decision['allowed']) {
+                return ['success' => false, 'msg' => $decision['message']];
+            }
         }
 
         if ($followModel->edit($data) === false) {
@@ -95,10 +103,10 @@ class AuthorFollow extends Base
     private function followBlockedMessage($status)
     {
         $map = [
-            -1 => '该角色用户尚未通过审核，暂不支持关注',
-            -2 => '该角色用户已被驳回，暂不支持关注',
-            0  => '该角色用户已被禁用，暂不支持关注',
-            -3 => '该角色用户已下架，暂不支持关注',
+            AuthorStatus::PENDING  => '该角色用户尚未通过审核，暂不支持关注',
+            AuthorStatus::REJECTED => '该角色用户已被驳回，暂不支持关注',
+            AuthorStatus::DISABLED => '该角色用户已被禁用，暂不支持关注',
+            AuthorStatus::DELETED  => '该角色用户已下架，暂不支持关注',
         ];
 
         return $map[(int)$status] ?? '该角色用户已下架，暂不支持关注';

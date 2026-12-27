@@ -12,7 +12,7 @@ use think\facade\Db;
  *
  * 设计约定（详见 docs/角色用户多角色类型绑定方案-20261223.md）：
  * 1. 关联表 `author_group_relation` 是唯一事实源，`author.group_id` 只是派生出来的主类型；
- * 2. 所有写入口（后台角色编辑、创作者入驻、创作者后台编辑）都必须调用 {@see sync()}，
+ * 2. 所有写入口（后台角色编辑、角色用户入驻、角色用户后台编辑）都必须调用 {@see sync()}，
  *    禁止各自拼 update，避免两处数据打架；
  * 3. 列表页统一调用 {@see attach()} 批量注入 group_ids / groups / group，
  *    原来 `logic\Author::formatData()` 每行查一次标题的 N+1 由此消除。
@@ -255,10 +255,17 @@ class AuthorGroupBinder
      * 查询主体必须是 author 表本身（不带别名），用于列表筛选与服务人员资格判定。
      * 配置为空时不做限制，由调用方决定是否调用。
      *
-     * @param mixed $query    Author 模型查询（think\db\Query）
-     * @param array $groupIds 允许的角色类型 ID
+     * 默认**只认关联表**（`author_group_relation`），这是全局角色用户列表的口径，
+     * 不要改默认值：全局清单要不要回落主分组是另一个决定（见 reservation CHANGELOG 1.3.57）。
+     * 需要「关联行缺失时回落 author.group_id」的场景，显式传 `$legacyFallback = true`——
+     * 典型是 talent 档案列表：它的展示层（{@see attach()}）本来就回落主分组，
+     * 筛选若只认关联表，就会出现「行上显示某类型，按该类型却筛不到它」。
+     *
+     * @param mixed $query          Author 模型查询（think\db\Query）
+     * @param array $groupIds       允许的角色类型 ID
+     * @param bool  $legacyFallback 关联行缺失时是否回落 author.group_id
      */
-    public function applyGroupScope($query, array $groupIds): void
+    public function applyGroupScope($query, array $groupIds, bool $legacyFallback = false): void
     {
         $groupIds = self::normalizeIds($groupIds);
         if (empty($groupIds)) {
@@ -268,6 +275,20 @@ class AuthorGroupBinder
         $placeholders = implode(',', array_fill(0, count($groupIds), '?'));
         $authorTable = (new AuthorModel())->getTable();
         $relationTable = (new RelationModel())->getTable();
+
+        if ($legacyFallback) {
+            $query->whereRaw(
+                '(EXISTS (SELECT 1 FROM `' . $relationTable . '` `r`'
+                . ' WHERE `r`.`author_id` = `' . $authorTable . '`.`id`'
+                . ' AND `r`.`group_id` IN (' . $placeholders . '))'
+                . ' OR (`' . $authorTable . '`.`group_id` IN (' . $placeholders . ')'
+                . ' AND NOT EXISTS (SELECT 1 FROM `' . $relationTable . '` `r2`'
+                . ' WHERE `r2`.`author_id` = `' . $authorTable . '`.`id`)))',
+                array_merge($groupIds, $groupIds)
+            );
+
+            return;
+        }
 
         $query->whereRaw(
             'EXISTS (SELECT 1 FROM `' . $relationTable . '` `r`'

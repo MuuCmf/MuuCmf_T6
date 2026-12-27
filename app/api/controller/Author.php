@@ -12,7 +12,12 @@ use app\common\model\Follow as FollowModel;
 use app\common\logic\AuthorFollow as AuthorFollowLogic;
 
 /**
- * 作者控制器，逐渐废弃，迁移至Role控制器
+ * 作者控制器，逐渐废弃，逐步迁移至Role控制器
+ *
+ * @deprecated 前台角色接口已统一收敛至 api/controller/Role.php（方法集为其超集）；
+ *             本控制器仅保留兼容直至调用方全部迁移，不再新增能力。
+ *             2026-12-26 已完成调用方迁移：后台选创作者弹窗、移动端达人列表/详情/关注/我的关注、
+ *             微页 DIY 配置下发全部改用 api/role/*；本控制器仅为已发布旧客户端保留兼容。
  */
 class Author extends Api
 {
@@ -82,29 +87,27 @@ class Author extends Api
     public function detail()
     {
         $id = input('id', 0, 'intval');
-
-        if (!empty($id)) {
-            $data = $this->AuthorModel->getDataById($id);
-            if (empty($data)) {
-                return $this->error('error');
-            }
-            // 转数组后注入多角色类型，formatData 见到 group 即跳过单值查询
-            $rows = [$data->toArray()];
-            (new AuthorGroupBinder())->attach($rows);
-            $data = $this->AuthorLogic->formatData($rows[0]);
-
-            //查询条件
-            $map = [
-                ['shopid', '=', $this->shopid],
-                ['author_id', '=', $id],
-                ['status', '=', 1]
-            ];
-
-            // ajax请求返回数据
-            return $this->success('success', $data);
-        } else {
+        if ($id <= 0) {
             return $this->error('缺少参数');
         }
+
+        // 口径与 lists() / api/role/detail 一致：同店 + 已上架。
+        // 旧实现按主键裸取（getDataById）后再拼一份从没用过的 $map，导致不登录也能按自增 id
+        // 遍历读到待审(-1)/驳回(-2)/禁用(0)/已删除(-3)档案，并带回 avatar_card、certificate、auth、reason。
+        $author = $this->AuthorModel->getDataByMap([
+            ['id', '=', $id],
+            ['shopid', '=', $this->shopid],
+            ['status', '=', 1],
+        ]);
+        if (empty($author)) {
+            return $this->error('error');
+        }
+
+        // 转数组后注入多角色类型，formatData 见到 group 即跳过单值查询
+        $rows = [$author->toArray()];
+        (new AuthorGroupBinder())->attach($rows);
+
+        return $this->success('success', $this->AuthorLogic->formatData($rows[0]));
     }
 
     /**
@@ -143,7 +146,7 @@ class Author extends Api
     }
 
     /**
-     * 关注创作者列表
+     * 关注角色用户列表
      */
     public function followList()
     {

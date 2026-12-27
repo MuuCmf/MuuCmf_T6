@@ -48,7 +48,7 @@ class Lifecycle
         if ($revertDistribution) {
             self::revertDistribution($shopid, $orderNo);
         }
-        // 创作者分佣挂在 capital_flow.app='creator'，可能归属任意内容应用订单，
+        // 角色用户分佣挂在 capital_flow.app='creator'，可能归属任意内容应用订单，
         // 不能依赖订单 app 解析策略，统一在此按订单号冲正（幂等，无记录为空操作）
         self::revertCreatorCommission($shopid, $orderNo);
     }

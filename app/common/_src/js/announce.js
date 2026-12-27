@@ -82,11 +82,11 @@ $(function () {
         if (link.type == 'micro_page') { //自定义页面
             url = '/micro/index/index.html?' + urlParams
         }
-        if (link.type == 'author_list') { //创作者列表
-            url = '/ucenter/author/lists.html?' + urlParams
+        if (link.type == 'author_list') { //角色档案列表
+            url = '/talent/author/lists.html?' + urlParams
         }
-        if (link.type == 'author_detail') { //创作者详情
-            url = '/ucenter/Author/detail.html?' + urlParams
+        if (link.type == 'author_detail') { //角色档案详情
+            url = '/talent/author/detail.html?' + urlParams
         }
         if (link.type == 'activity_activity_list') { //线下活动列表
             url = '/' + link.app + '/activity/lists.html?' + urlParams

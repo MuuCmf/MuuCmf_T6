@@ -76,10 +76,16 @@ Route::group('config', function () {
     Route::post('authentication', 'ucenter/Config/authentication');
 });
 
-// 创作者
-Route::group('author', function () {
-    Route::get('lists', 'ucenter/Author/lists')->name('ucenter/Author/lists');
-    // 兼容旧链接
-    Route::get('list', 'ucenter/Author/lists');
-    Route::get('detail', 'ucenter/Author/detail')->name('ucenter/Author/detail');
+// 角色档案旧地址兼容：页面已迁移到 talent 模块，仅保留 301 跳转，避免外部书签失效
+Route::get('author/lists', function () {
+    $query = request()->get();
+    return redirect('/talent/author/lists.html' . ($query ? '?' . http_build_query($query) : ''), 301);
+});
+Route::get('author/list', function () {
+    $query = request()->get();
+    return redirect('/talent/author/lists.html' . ($query ? '?' . http_build_query($query) : ''), 301);
+});
+Route::get('author/detail', function () {
+    $query = request()->get();
+    return redirect('/talent/author/detail.html' . ($query ? '?' . http_build_query($query) : ''), 301);
 });

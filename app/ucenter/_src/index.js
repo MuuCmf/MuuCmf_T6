@@ -1,6 +1,5 @@
 // 导入所有 CSS 文件
 import './css/address.scss'
-import './css/author.scss'
 import './css/bind_weixin.scss'
 import './css/config.scss'
 import './css/orders.scss'

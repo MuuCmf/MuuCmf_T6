@@ -9,7 +9,7 @@ use app\common\model\Follow as FollowModel;
  * 用户关注用户数据逻辑层
  *
  * 关注关系存于 follow 表：who_follow = 关注者UID，follow_who = 被关注用户UID。
- * 普通用户关注不依赖创作者，author_id 记 0；与创作者关注共用唯一键
+ * 普通用户关注不依赖角色用户，author_id 记 0；与角色用户关注共用唯一键
  * shopid + who_follow + follow_who，重复关注同一用户不会产生重复记录。
  */
 class UserFollow extends Base

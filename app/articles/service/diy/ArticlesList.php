@@ -23,10 +23,6 @@ class ArticlesList
         'pc'
     ];
     public $_template     = [
-        'mobile' => [
-            'script' => APP_PATH . 'articles/view/diy/mobile/articles_list/script.html',
-            'view' => APP_PATH . 'articles/view/diy/mobile/articles_list/view.html',
-        ],
         'pc' => [
             'script' => APP_PATH . 'articles/view/diy/pc/articles_list/script.html',
             'view' => APP_PATH . 'articles/view/diy/pc/articles_list/view.html',
@@ -34,10 +30,6 @@ class ArticlesList
     ];
 
     public $_static = [
-        'mobile' => [
-            'css' => PUBLIC_PATH . '/static/articles/diy/mobile/articles_list.min.css',
-            'js' => PUBLIC_PATH . '/static/articles/diy/mobile/articles_list.min.js',
-        ],
         'pc' => [
             'css' => PUBLIC_PATH . '/static/articles/diy/pc/articles_list.min.css',
             'js' => PUBLIC_PATH . '/static/articles/diy/pc/articles_list.min.js',

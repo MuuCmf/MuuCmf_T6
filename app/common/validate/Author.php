@@ -6,7 +6,7 @@ use think\Validate;
 use app\common\model\Author as AuthorModel;
 
 /**
- * 创作者验证器
+ * 角色用户验证器
  */
 class Author extends Validate
 {
@@ -25,9 +25,9 @@ class Author extends Validate
         'description.require' => '简短描述不能为空',
         'cover.require' => '封面图还未上传',
         'professional.require' => '职称不能为空',
-        'group_id.require' => '创作者类型未选择',
-        'group_id.gt' => '创作者类型未选择',
-        'uid.checkUidUnique' => '该用户已经绑定了其他创作者',
+        'group_id.require' => '角色用户类型未选择',
+        'group_id.gt' => '角色用户类型未选择',
+        'uid.checkUidUnique' => '该用户已经绑定了其他角色用户',
         'content.require' => '详情描述不能为空',
     ];
 

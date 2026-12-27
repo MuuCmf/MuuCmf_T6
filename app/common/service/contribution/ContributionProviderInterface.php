@@ -3,7 +3,7 @@
 namespace app\common\service\contribution;
 
 /**
- * 创作者投稿能力契约
+ * 角色用户投稿能力契约
  *
  * 由框架定义、内容应用实现，保证依赖方向为「模块 → 框架」：
  * creator 与各内容应用都只依赖本契约，彼此不得互相引用具体类。

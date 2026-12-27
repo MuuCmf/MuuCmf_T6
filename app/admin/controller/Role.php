@@ -4,6 +4,9 @@ namespace app\admin\controller;
 
 use app\common\service\OrderParser;
 use app\common\service\AuthorGroupBinder;
+use app\common\service\AuthorGuard;
+use app\common\service\AuthorStatus;
+use app\common\service\author\AuthorEventDispatcher;
 
 use think\exception\ValidateException;
 use think\facade\Db;
@@ -131,19 +134,26 @@ class Role extends Admin
             // 数据验证
             try {
                 validate(AuthorValidate::class)->scene('edit')->check($data);
+                AuthorGuard::assertUidExists((int)($data['uid'] ?? 0));
             } catch (ValidateException $e) {
                 // 验证失败 输出错误信息
                 return $this->error($e->getError());
+            } catch (\think\Exception $e) {
+                return $this->error($e->getMessage());
             }
+
+            $binder = new AuthorGroupBinder();
+            $ownedGroupIds = !empty($data['id']) ? $binder->getGroupIds((int)$data['id']) : [];
 
             // 角色档案与关联表必须同一事务，避免只写成功一半
             try {
-                $res = Db::transaction(function () use ($data, $groupIds, $primaryGroupId) {
+                $res = Db::transaction(function () use ($data, $groupIds, $primaryGroupId, $ownedGroupIds, $binder) {
+                    AuthorGuard::lockUid((int)($data['uid'] ?? 0), (int)$this->shopid, (int)($data['id'] ?? 0));
                     $authorId = $this->AuthorModel->edit($data);
                     if (!$authorId) {
                         throw new \think\Exception(!empty($data['id']) ? '保存失败' : '新建失败');
                     }
-                    (new AuthorGroupBinder())->sync((int)$authorId, $groupIds, $primaryGroupId);
+                    $binder->sync((int)$authorId, $groupIds, $primaryGroupId, $ownedGroupIds);
                     return $authorId;
                 });
             } catch (\Throwable $e) {
@@ -151,6 +161,7 @@ class Role extends Admin
             }
 
             if ($res) {
+                AuthorEventDispatcher::changed([(int)$res], (int)$this->shopid, AuthorStatus::ONLINE);
                 return $this->success($title . '成功', [
                     'id'                => $res,
                     'group_ids'         => $groupIds,
@@ -164,6 +175,10 @@ class Role extends Admin
 
     /**
      * 设置内容状态
+     *
+     * 数值语义统一走 AuthorStatus：1 启用 / 0 禁用 / -1 待审核 / -2 审核未通过 / -3 已删除。
+     * 旧实现把 -1 当「删除」且无状态白名单、无店铺隔离，会与审核队列和 talent 档案目录打架；
+     * 旧后台只使用 0/1 启停，故修正语义不影响既有页面。
      */
     public function status()
     {
@@ -171,26 +186,44 @@ class Role extends Admin
         if (empty($ids)) {
             return $this->error('请选择要操作的数据');
         }
-        !is_array($ids) && $ids = explode(',', $ids);
+        !is_array($ids) && $ids = explode(',', (string)$ids);
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), static fn ($id) => $id > 0)));
+        if (empty($ids)) {
+            return $this->error('请选择要操作的数据');
+        }
         $status = input('status', 0, 'intval');
-        $title = '更新';
-        if ($status == 0) {
-            $title = '禁用';
+        if (!in_array($status, [
+            AuthorStatus::ONLINE, AuthorStatus::DISABLED, AuthorStatus::PENDING,
+            AuthorStatus::REJECTED, AuthorStatus::DELETED,
+        ], true)) {
+            return $this->error('状态参数错误');
         }
-        if ($status == 1) {
-            $title = '启用';
-        }
-        if ($status == -1) {
-            $title = '删除';
-        }
-        $data['status'] = $status;
+        $titles = [
+            AuthorStatus::ONLINE   => '启用',
+            AuthorStatus::DISABLED => '禁用',
+            AuthorStatus::PENDING  => '重置为待审核',
+            AuthorStatus::REJECTED => '审核未通过',
+            AuthorStatus::DELETED  => '删除',
+        ];
+        $title = $titles[$status];
 
-        $res = $this->AuthorModel->where('id', 'in', $ids)->update($data);
-        if ($res) {
-            return $this->success($title . '成功');
-        } else {
-            return $this->error($title . '失败');
+        $shopid = (int)$this->shopid;
+        $owned  = $this->AuthorModel->where('id', 'in', $ids)->where('shopid', $shopid)->column('id');
+        if (count($owned) !== count($ids)) {
+            return $this->error('包含无权操作的数据');
         }
+
+        $res = $this->AuthorModel->where('id', 'in', $ids)->where('shopid', $shopid)->update(['status' => $status]);
+        if ($res !== false) {
+            if ($status === AuthorStatus::DELETED) {
+                AuthorEventDispatcher::deleted($owned, $shopid);
+            } else {
+                AuthorEventDispatcher::changed($owned, $shopid, $status);
+            }
+            return $this->success($title . '成功');
+        }
+
+        return $this->error($title . '失败');
     }
 
     /**
@@ -205,12 +238,22 @@ class Role extends Admin
     {
         $ids = input('ids');
         !is_array($ids) && $ids = explode(',', (string)$ids);
-        $res = $this->AuthorModel->where('id', 'in', $ids)->delete();
-        if ($res) {
-            return $this->success('删除成功');
-        } else {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), static fn ($id) => $id > 0)));
+        if (empty($ids)) {
+            return $this->error('请选择要操作的数据');
+        }
+        $shopid = (int)$this->shopid;
+        $owned  = $this->AuthorModel->where('id', 'in', $ids)->where('shopid', $shopid)->column('id');
+        if (empty($owned)) {
             return $this->error('删除失败');
         }
+        $res = $this->AuthorModel->where('id', 'in', $owned)->where('shopid', $shopid)->delete();
+        if ($res) {
+            AuthorEventDispatcher::deleted(array_map('intval', $owned), $shopid);
+            return $this->success('删除成功');
+        }
+
+        return $this->error('删除失败');
     }
 
     /**
