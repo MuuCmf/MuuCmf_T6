@@ -803,7 +803,7 @@ WHERE NOT EXISTS (SELECT 1 FROM `muucmf_extend_config` WHERE `name` = 'COS_TENCE
 -- --------------------------------------------------------
 -- 关注数据迁移：muucmf_author_follow -> muucmf_follow
 -- 口径：关注对象为作者绑定用户（muucmf_author.uid），唯一键为店铺 + 关注者 + 被关注用户
--- 说明：muucmf_author_follow 迁移后保留作备份，确认无误后再手工删除
+-- 说明：旧表 muucmf_author_follow 已清理的站点不再执行数据迁移，仅当旧表存在时才导入
 -- --------------------------------------------------------
 
 SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_follow' AND COLUMN_NAME = 'shopid');
@@ -855,6 +855,8 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+SET @exist := (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_author_follow');
+SET @sql := IF(@exist > 0, '
 INSERT INTO `muucmf_follow`
   (`shopid`,`who_follow`,`follow_who`,`author_id`,`status`,`create_time`,`update_time`)
 SELECT af.`shopid`, af.`uid`, a.`uid`, af.`author_id`, 1, af.`create_time`, af.`update_time`
@@ -876,6 +878,10 @@ ON DUPLICATE KEY UPDATE
   `author_id` = VALUES(`author_id`),
   `status` = 1,
   `update_time` = VALUES(`update_time`);
+', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- ---------- 14. 后台菜单 hide 修正：按钮权限项不再作为页面菜单下发（幂等） ----------
 -- 背景：muucmf_menu 同时承载路由与按钮权限，新增/编辑/状态等操作项在历史种子里 hide=0，
