@@ -26,7 +26,14 @@ DELETE FROM muucmf_menu WHERE `muucmf_menu`.`id` = '05929499-FF7F-7615-C021-EDEC
 UPDATE `muucmf_menu` SET `pid` = '8F5C83E0-3753-C731-4EEF-5D004137B11D', `sort` = '50' WHERE `muucmf_menu`.`id` = 'AABA580B-E97E-69C3-BA9B-34694408DDBA';
 UPDATE `muucmf_menu` SET `pid` = '8F5C83E0-3753-C731-4EEF-5D004137B11D', `sort` = '51' WHERE `muucmf_menu`.`id` = 'A53BEFBB-17F7-56CD-ADF9-3D6754061E70';
 
-ALTER TABLE `muucmf_member` DROP COLUMN `authentication`;
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_member' AND COLUMN_NAME = 'authentication');
+SET @sql := IF(@col > 0,
+  'ALTER TABLE `muucmf_member` DROP COLUMN `authentication`',
+  'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 DELETE FROM muucmf_menu WHERE `muucmf_menu`.`id` = 'C51CEC8C-4E4C-B606-F397-3C0D3ED8C0E0';
 
 UPDATE `muucmf_menu` SET `url` = 'admin/menu/list' WHERE `muucmf_menu`.`id` = '6E7257F5-44DA-009D-548F-47B895DDC1CB';
@@ -37,14 +44,14 @@ UPDATE `muucmf_menu` SET `url` = 'admin/member/list' WHERE `muucmf_menu`.`id` = 
 
 UPDATE `muucmf_extend_config` SET `sort` = '5' WHERE `muucmf_extend_config`.`id` = 51;
 
-INSERT INTO `muucmf_extend_config` (`id`, `name`, `type`, `title`, `group`, `extra`, `remark`, `create_time`, `update_time`, `status`, `value`, `sort`) VALUES
+INSERT IGNORE INTO `muucmf_extend_config` (`id`, `name`, `type`, `title`, `group`, `extra`, `remark`, `create_time`, `update_time`, `status`, `value`, `sort`) VALUES
 (59, 'WX_PAY_PLATFORM_MODE', 'radio', '支付验证模式', 'weixinpay', 'cert:平台证书\npublic_key:微信支付公钥', '商户接收APIv3的请求应答、回调时验签使用，以下两种方式只能使用一种', 1779748605, 1779749269, 1, 'cert', 0),
 (60, 'WX_PAY_PLATFORM_PUBLIC_KEY', 'file', '微信支付公钥', 'weixinpay', '', '微信支付公钥用于验证微信支付身份', 1779748780, 1779749421, 1, '', 8),
 (61, 'WX_PAY_PLATFORM_PUBLIC_KEY_SERIAL', 'string', '微信支付公钥ID', 'weixinpay', '', '微信支付公钥模式下需填写', 1779749202, 1779749911, 1, '', 10);
 
 UPDATE `muucmf_extend_config` SET `value` = 'public:公共配置项\r\naliyun_oss:阿里云OSS\r\ntencent_cos:腾讯云COS\r\naliyun_sms:阿里云短信\r\ntencent_sms:腾讯云短信\r\nweixinpay:微信支付\r\nalipay:支付宝支付\r\ntencent_vod:腾讯云点播\r\nstore:存储配置\r\nsms:短信配置\r\nvod:点播配置\r\npay:支付配置\r\nwithdraw:提现配置\r\nmuuagent:MuuAgent' WHERE `muucmf_extend_config`.`id` = 1;
 
-INSERT INTO `muucmf_extend_config` (`id`, `name`, `type`, `title`, `group`, `extra`, `remark`, `create_time`, `update_time`, `status`, `value`, `sort`) VALUES
+INSERT IGNORE INTO `muucmf_extend_config` (`id`, `name`, `type`, `title`, `group`, `extra`, `remark`, `create_time`, `update_time`, `status`, `value`, `sort`) VALUES
 (62, 'MUUAGENT_BASE_URL', 'string', '接口路径', 'muuagent', '', '接口路径', 1780744852, 1780744852, 1, '', 0),
 (63, 'MUUAGENT_API_KEY', 'string', 'ApiKey', 'muuagent', '', '请输入应用ApiKey', 1780744943, 1780744943, 1, '', 0),
 (64, 'MUUAGENT_APP_CODE', 'string', '应用标识', 'muuagent', '', '请输入应用唯一标识', 1780744974, 1780744974, 1, '', 0),
@@ -63,19 +70,28 @@ SELECT
 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM `muucmf_extend_config` WHERE `name` = 'WX_APP_APPID');
 
-INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
+INSERT IGNORE INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
 ('30DC271B-AFF8-467F-5A1D-B54B7D0C52A3', 'MuuAgent', '167253B8-B360-E5C8-3F94-F0502E971DAF', 10, 'admin/extend/muuagent', 0, 0, 'MuuAgent配置项', '第三方扩展', 0, 'microchip', 'admin');
 
-ALTER TABLE `muucmf_articles_category` ADD `description` VARCHAR(255) NOT NULL DEFAULT '' COMMENT '简短描述' AFTER `title`;
+SET @tbl := (SELECT COUNT(*) FROM information_schema.TABLES
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_articles_category');
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_articles_category' AND COLUMN_NAME = 'description');
+SET @sql := IF(@tbl > 0 AND @col = 0,
+  'ALTER TABLE `muucmf_articles_category` ADD COLUMN `description` VARCHAR(255) NOT NULL DEFAULT '''' COMMENT ''简短描述'' AFTER `title`',
+  'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
-INSERT INTO `muucmf_config` (`id`, `name`, `type`, `title`, `group`, `extra`, `remark`, `create_time`, `update_time`, `status`, `value`, `sort`) VALUES
+INSERT IGNORE INTO `muucmf_config` (`id`, `name`, `type`, `title`, `group`, `extra`, `remark`, `create_time`, `update_time`, `status`, `value`, `sort`) VALUES
 (10157, 'WEB_SITE_URL', 'string', '站点域名', 1, '', '用于需要绝对地址的场景，需含 http:// 或 https://，如 https://www.example.com（定时任务下无请求域名时使用）', 1759104000, 1759104000, 1, '', 0);
 
-INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
+INSERT IGNORE INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, `tip`, `group`, `is_dev`, `icon`, `module`) VALUES
 ('E1F2A3B4-C5D6-4E7F-8A9B-0C1D2E3F4A5B', 'Sitemap生成', 'A4650B98-DAD4-8194-030C-1B2AB4F35CBA', 64, 'admin/sitemap/index', 0, 0, '', 'PC管理', 0, 'sitemap', 'admin'),
 ('F2A3B4C5-D6E7-4F8A-9B0C-1D2E3F4A5B6C', '手动生成Sitemap', 'E1F2A3B4-C5D6-4E7F-8A9B-0C1D2E3F4A5B', 0, 'admin/sitemap/generate', 1, 0, '', '', 0, '', 'admin');
 
-INSERT INTO `muucmf_crontab` (`id`, `shopid`, `title`, `description`, `execute`, `cycle`, `day`, `hour`, `minute`, `status`, `create_time`, `update_time`) VALUES
+INSERT IGNORE INTO `muucmf_crontab` (`id`, `shopid`, `title`, `description`, `execute`, `cycle`, `day`, `hour`, `minute`, `status`, `create_time`, `update_time`) VALUES
 (6, 0, 'Sitemap自动生成', '汇总框架核心页面与已安装应用页面生成 public/sitemap.xml，并同步 robots.txt 的 Sitemap 声明', 'app\\common\\crontab\\Sitemap', 'day', 0, 3, 30, 1, 1759104000, 1759104000);
 
 -- 1. 提现管理分组更名为资金管理分组（分组由 group 字段决定）
@@ -97,18 +113,70 @@ ON DUPLICATE KEY UPDATE
   `icon` = VALUES(`icon`),
   `module` = VALUES(`module`);
 
--- 3. 新增订单优惠券相关字段
-ALTER TABLE `muucmf_orders` ADD `coupon_id` INT(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '优惠券模板ID' AFTER `discount_fee`;
-ALTER TABLE `muucmf_orders` ADD `coupon_user_id` INT(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '用户优惠券记录ID' AFTER `coupon_id`;
-ALTER TABLE `muucmf_orders` ADD `coupon_fee` INT(11) NOT NULL DEFAULT '0' COMMENT '优惠券优惠金额（分）' AFTER `coupon_user_id`;
-ALTER TABLE `muucmf_orders` ADD `coupon_title` VARCHAR(255) NOT NULL DEFAULT '' COMMENT '优惠券标题快照' AFTER `coupon_fee`;
-ALTER TABLE `muucmf_orders` ADD `coupon_rule` VARCHAR(255) NOT NULL DEFAULT '' COMMENT '优惠券规则快照' AFTER `coupon_title`;
+-- 3. 新增订单优惠券相关字段（幂等：字段已存在时跳过）
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND COLUMN_NAME = 'coupon_id');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_orders` ADD COLUMN `coupon_id` INT(11) UNSIGNED NOT NULL DEFAULT ''0'' COMMENT ''优惠券模板ID'' AFTER `discount_fee`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
--- 拼团：拼团团实例ID，0非拼团
-ALTER TABLE `muucmf_orders` ADD `group_id` INT(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '拼团团实例ID，0非拼团' AFTER `coupon_rule`;
-ALTER TABLE `muucmf_orders` ADD `groupbuy_id` INT(11) UNSIGNED NOT NULL DEFAULT '0' COMMENT '拼团活动ID，0非拼团' AFTER `group_id`;
-ALTER TABLE `muucmf_orders` ADD `group_fee` INT(11) NOT NULL DEFAULT '0' COMMENT '拼团优惠金额（分）' AFTER `groupbuy_id`;
-ALTER TABLE `muucmf_orders` ADD `group_title` VARCHAR(100) NOT NULL DEFAULT '' COMMENT '拼团活动标题快照' AFTER `group_fee`;
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND COLUMN_NAME = 'coupon_user_id');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_orders` ADD COLUMN `coupon_user_id` INT(11) UNSIGNED NOT NULL DEFAULT ''0'' COMMENT ''用户优惠券记录ID'' AFTER `coupon_id`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND COLUMN_NAME = 'coupon_fee');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_orders` ADD COLUMN `coupon_fee` INT(11) NOT NULL DEFAULT ''0'' COMMENT ''优惠券优惠金额（分）'' AFTER `coupon_user_id`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND COLUMN_NAME = 'coupon_title');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_orders` ADD COLUMN `coupon_title` VARCHAR(255) NOT NULL DEFAULT '''' COMMENT ''优惠券标题快照'' AFTER `coupon_fee`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND COLUMN_NAME = 'coupon_rule');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_orders` ADD COLUMN `coupon_rule` VARCHAR(255) NOT NULL DEFAULT '''' COMMENT ''优惠券规则快照'' AFTER `coupon_title`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 拼团：拼团团实例ID，0非拼团（幂等：字段已存在时跳过）
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND COLUMN_NAME = 'group_id');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_orders` ADD COLUMN `group_id` INT(11) UNSIGNED NOT NULL DEFAULT ''0'' COMMENT ''拼团团实例ID，0非拼团'' AFTER `coupon_rule`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND COLUMN_NAME = 'groupbuy_id');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_orders` ADD COLUMN `groupbuy_id` INT(11) UNSIGNED NOT NULL DEFAULT ''0'' COMMENT ''拼团活动ID，0非拼团'' AFTER `group_id`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND COLUMN_NAME = 'group_fee');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_orders` ADD COLUMN `group_fee` INT(11) NOT NULL DEFAULT ''0'' COMMENT ''拼团优惠金额（分）'' AFTER `groupbuy_id`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND COLUMN_NAME = 'group_title');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_orders` ADD COLUMN `group_title` VARCHAR(100) NOT NULL DEFAULT '''' COMMENT ''拼团活动标题快照'' AFTER `group_fee`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- ============================================================
 -- 统一售后中心 P1：退款单、状态流转日志、订单退款汇总字段
@@ -704,24 +772,56 @@ WHERE `name` IN ('SMS_ALIYUN_TEMPLATEID', 'SMS_TENCENT_TEMPLATEID');
 -- 场景：admin/attachment/list —— WHERE shopid = 0 [AND driver = ?] [AND type = ?]
 --       ORDER BY create_time DESC LIMIT ?，原表仅有 attachment/mime 索引，
 --       导致 shopid 过滤与 create_time 排序均需全表扫描 + filesort。
--- 说明：MySQL 8.0 之前不支持 ADD INDEX IF NOT EXISTS，重复执行会报
---       Duplicate key name，可忽略；建议按需在存量库各执行一次。
+-- 说明：MySQL 5.6/5.7 不支持 ADD INDEX IF NOT EXISTS，统一先查 information_schema.STATISTICS 再动态执行。
 --
-ALTER TABLE `muucmf_attachment` ADD INDEX `idx_shopid_create` (`shopid`, `create_time`);
-ALTER TABLE `muucmf_attachment` ADD INDEX `idx_shopid_driver_create` (`shopid`, `driver`, `create_time`);
-ALTER TABLE `muucmf_attachment` ADD INDEX `idx_shopid_type_create` (`shopid`, `type`, `create_time`);
-ALTER TABLE `muucmf_attachment` ADD INDEX `idx_uid` (`uid`);
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_attachment' AND INDEX_NAME = 'idx_shopid_create');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_attachment` ADD INDEX `idx_shopid_create` (`shopid`, `create_time`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_attachment' AND INDEX_NAME = 'idx_shopid_driver_create');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_attachment` ADD INDEX `idx_shopid_driver_create` (`shopid`, `driver`, `create_time`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_attachment' AND INDEX_NAME = 'idx_shopid_type_create');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_attachment` ADD INDEX `idx_shopid_type_create` (`shopid`, `type`, `create_time`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_attachment' AND INDEX_NAME = 'idx_uid');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_attachment` ADD INDEX `idx_uid` (`uid`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 --
 -- 订单表（muucmf_orders）超时未支付自动取消查询索引
 -- 场景：app\common\crontab\Orders —— WHERE status=1 AND paid=0 AND create_time <= ?
 --       [AND shopid = ?] ORDER BY id ASC LIMIT ?；原表仅 PRIMARY + UNIQUE order_no，
 --       四条件过滤需全表扫描，任务每小时执行一次会放大开销。
--- 说明：MySQL 8.0 之前不支持 ADD INDEX IF NOT EXISTS，重复执行会报
---       Duplicate key name，可忽略；建议按需在存量库各执行一次。
+-- 说明：MySQL 5.6/5.7 不支持 ADD INDEX IF NOT EXISTS，统一先查 information_schema.STATISTICS 再动态执行。
 --
-ALTER TABLE `muucmf_orders` ADD INDEX `idx_status_paid_create` (`status`, `paid`, `create_time`);
-ALTER TABLE `muucmf_orders` ADD INDEX `idx_shop_status_paid_create` (`shopid`, `status`, `paid`, `create_time`);
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND INDEX_NAME = 'idx_status_paid_create');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_orders` ADD INDEX `idx_status_paid_create` (`status`, `paid`, `create_time`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_orders' AND INDEX_NAME = 'idx_shop_status_paid_create');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_orders` ADD INDEX `idx_shop_status_paid_create` (`shopid`, `status`, `paid`, `create_time`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- ---------- 10. 跳转小程序删除权限节点（幂等） ----------
 -- 说明：列表删除接口 admin/Tominiprogram/del 原先未注册菜单/权限节点，非超管角色调用会被 CheckRule 拦截为 401。
@@ -743,17 +843,21 @@ INSERT INTO `muucmf_menu` (`id`, `title`, `pid`, `sort`, `url`, `hide`, `type`, 
 -- 可选：php tests/legacy_tmplmsg_migrate.php --apply（仅搬运已存在渠道行的历史模板 ID）
 -- 未执行前保留列不影响功能；请勿把 DROP 语句并入本文件自动执行。
 
--- ---------- 12. 会员第三方授权记录唯一约束与 unionid 归因索引 ----------
+-- ---------- 12. 会员第三方授权记录唯一约束与 unionid 归因索引（幂等：结构变更先查 information_schema） ----------
 -- 说明：
--- 1) 老库若缺 unionid 列，必须先手工执行下方被注释的 ADD COLUMN，再执行本节其余语句；
---    MySQL 8.0 之前不支持 ADD COLUMN IF NOT EXISTS，列已存在时会报 Duplicate column name。
+-- 1) 老库若缺 unionid 列，下方守卫式 ADD COLUMN 会自动补齐；
+--    MySQL 5.6/5.7 不支持 ADD COLUMN IF NOT EXISTS，统一走动态 SQL。
 -- 2) 建唯一索引前必须先执行去重 DELETE，执行前请备份 muucmf_member_sync。
--- 3) MySQL 8.0 之前不支持 ADD INDEX IF NOT EXISTS，重复执行报 Duplicate key name 可忽略。
+-- 3) 索引同样按 information_schema.STATISTICS 判存在后动态创建，重复执行不报错。
 -- 4) unionid 不加唯一索引：同一 uid 下公众号 / 小程序有多条记录且 unionid 相同。
 -- 5) 历史 weixin_mp 与 weixin_app 并存，不改写历史 type，解析层按 type 分组兼容。
 
--- ALTER TABLE `muucmf_member_sync`
---   ADD COLUMN `unionid` varchar(64) NULL DEFAULT NULL COMMENT '三方平台ID' AFTER `openid`;
+SET @col := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_member_sync' AND COLUMN_NAME = 'unionid');
+SET @sql := IF(@col = 0,
+  'ALTER TABLE `muucmf_member_sync` ADD COLUMN `unionid` varchar(64) NULL DEFAULT NULL COMMENT ''三方平台ID'' AFTER `openid`',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 DELETE s1 FROM `muucmf_member_sync` s1
 JOIN `muucmf_member_sync` s2
@@ -762,9 +866,19 @@ JOIN `muucmf_member_sync` s2
  AND s1.openid = s2.openid
  AND s1.id > s2.id;
 
-ALTER TABLE `muucmf_member_sync`
-  ADD UNIQUE KEY `uk_shop_type_openid` (`shopid`, `type`, `openid`),
-  ADD INDEX `idx_shop_unionid` (`shopid`, `unionid`);
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_member_sync' AND INDEX_NAME = 'uk_shop_type_openid');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_member_sync` ADD UNIQUE KEY `uk_shop_type_openid` (`shopid`, `type`, `openid`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_member_sync' AND INDEX_NAME = 'idx_shop_unionid');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_member_sync` ADD INDEX `idx_shop_unionid` (`shopid`, `unionid`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- 巡检：同一店铺、同一微信开放平台下 unionid 已分裂到多个 uid 的存量账号，
 -- 不做自动合并（会丢订单 / 余额），由后台人工确认主账号后处理。
@@ -936,9 +1050,20 @@ WHERE `module` = 'admin' AND LOWER(`url`) IN (
   'admin/wechatofficial/editautoreply'
 );
 
--- 行为日志表补充时间索引，优化时间筛选与控制台按天聚合
-ALTER TABLE `muucmf_action_log` ADD INDEX `create_time_ix` (`create_time`);
-ALTER TABLE `muucmf_action_log` ADD INDEX `status_create_time_ix` (`status`, `create_time`);
+-- 行为日志表补充时间索引，优化时间筛选与控制台按天聚合（幂等：索引已存在时跳过）
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_action_log' AND INDEX_NAME = 'create_time_ix');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_action_log` ADD INDEX `create_time_ix` (`create_time`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'muucmf_action_log' AND INDEX_NAME = 'status_create_time_ix');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE `muucmf_action_log` ADD INDEX `status_create_time_ix` (`status`, `create_time`)',
+  'DO 0');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- 新增后台操作行为定义，供写操作记录中间件使用
 INSERT INTO `muucmf_action` (`name`, `title`, `remark`, `rule`, `log`, `type`, `status`, `create_time`, `update_time`, `module`)
